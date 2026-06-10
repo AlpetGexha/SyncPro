@@ -4,10 +4,14 @@
   "description": "Sync commit/PR metadata from source repo to target repo",
   "main": "index.js",
   "scripts": {
-    "start": "node index.js"
+    "start": "node index.js",
+    "test": "jest"
   },
   "dependencies": {
     "@octokit/rest": "^20.0.0",
     "dotenv": "^16.0.0"
+  },
+  "devDependencies": {
+    "jest": "^29.0.0"
   }
 }

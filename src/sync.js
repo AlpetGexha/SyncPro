@@ -6,6 +6,7 @@ const { readLocalCommits, readLocalPRs } = require('./git-local');
 const { syncPRsToGithub } = require('./github-prs');
 const { createClient, resolveGithubNoReplyEmail } = require('./github');
 const { validateConfig } = require('./config-validator');
+const { RECORDS } = require('./constants');
 
 const TARGET_CLONE_DIR = path.join(__dirname, '..', 'target-repo');
 
@@ -46,25 +47,25 @@ function cloneOrUpdate(targetUrl) {
 }
 
 function existingShas() {
-  const dir = path.join(TARGET_CLONE_DIR, 'records', 'commits');
+  const dir = path.join(TARGET_CLONE_DIR, RECORDS.COMMITS_DIR);
   if (!fs.existsSync(dir)) return new Set();
   return new Set(fs.readdirSync(dir).map(f => f.replace('.json', '')));
 }
 
 function existingPRNumbers() {
-  const dir = path.join(TARGET_CLONE_DIR, 'records', 'prs');
+  const dir = path.join(TARGET_CLONE_DIR, RECORDS.PRS_DIR);
   if (!fs.existsSync(dir)) return new Set();
   return new Set(fs.readdirSync(dir).map(f => parseInt(f.replace('.json', ''), 10)));
 }
 
 function writeRecord(subdir, filename, data) {
-  const dir = path.join(TARGET_CLONE_DIR, 'records', subdir);
+  const dir = path.join(TARGET_CLONE_DIR, subdir);
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(path.join(dir, filename), JSON.stringify(data, null, 2));
 }
 
 function updateIndex(newCommits, newPRs) {
-  const indexPath = path.join(TARGET_CLONE_DIR, 'records', 'index.json');
+  const indexPath = path.join(TARGET_CLONE_DIR, RECORDS.INDEX_FILE);
   let index = { commits: [], prs: [], lastSync: null };
   if (fs.existsSync(indexPath)) {
     index = JSON.parse(fs.readFileSync(indexPath, 'utf8'));
@@ -99,6 +100,47 @@ function gitCommit(message, date, ghName, ghEmail) {
   });
 }
 
+function syncCommitRecords(newCommits, newPRs, ghName, ghEmail) {
+  const allItems = [
+    ...newCommits.map(c  => ({ type: 'commit', date: c.date,  data: c })),
+    ...newPRs.map(pr     => ({ type: 'pr',     date: pr.date, data: pr })),
+  ].sort((a, b) => new Date(a.date) - new Date(b.date));
+
+  console.log('');
+  for (const item of allItems) {
+    if (item.type === 'commit') {
+      const c = item.data;
+      writeRecord(RECORDS.COMMITS_DIR, `${c.sha}.json`, c);
+      git(['add', `${RECORDS.COMMITS_DIR}/${c.sha}.json`]);
+      gitCommit(c.message, c.date, ghName, ghEmail);
+      console.log(`  commit ${c.sha.slice(0, 7)} [${c.date.slice(0, 10)}] ${c.message.split('\n')[0].slice(0, 70)}`);
+    } else {
+      const pr = item.data;
+      writeRecord(RECORDS.PRS_DIR, `${pr.number}.json`, pr);
+      git(['add', `${RECORDS.PRS_DIR}/${pr.number}.json`]);
+      gitCommit(`PR #${pr.number}: ${pr.title}`, pr.date, ghName, ghEmail);
+      console.log(`  PR    #${pr.number}        [${pr.date.slice(0, 10)}] ${pr.title.slice(0, 70)}`);
+    }
+  }
+
+  updateIndex(newCommits, newPRs);
+  git(['add', RECORDS.INDEX_FILE]);
+  gitCommit(
+    `sync: update index (+${newCommits.length} commits, +${newPRs.length} PRs)`,
+    new Date().toISOString(),
+    ghName,
+    ghEmail
+  );
+
+  console.log('\nPushing to GitHub...');
+  git(['push', '--force-with-lease', 'origin', 'HEAD:main']);
+}
+
+async function syncPrRecords(octokit, config, myPRs) {
+  console.log('\nCreating GitHub Pull Requests...');
+  return syncPRsToGithub(octokit, config, myPRs);
+}
+
 async function sync(config, options = {}) {
   validateConfig(config);
   const { withoutCommit = false, withoutPr = false } = options;
@@ -124,7 +166,6 @@ async function sync(config, options = {}) {
 
   cloneOrUpdate(`https://${token}@github.com/${target.owner}/${target.repo}.git`);
 
-  // ── Commits ──────────────────────────────────────────────────────────────
   console.log(`\nReading commits from local repo: ${source.repoPath}`);
   const allCommits = readLocalCommits(source.repoPath);
   const myCommits = filterCommits(allCommits, filter.commitAuthorName);
@@ -134,7 +175,6 @@ async function sync(config, options = {}) {
     .sort((a, b) => new Date(a.date) - new Date(b.date));
   console.log(`  ${myCommits.length} / ${allCommits.length} commits by "${filter.commitAuthorName}" — ${newCommits.length} new`);
 
-  // ── PRs ───────────────────────────────────────────────────────────────────
   console.log(`\nReading PRs from local repo...`);
   const myPRs = await readLocalPRs(source.repoPath, filter.commitAuthorName);
   const alreadySyncedPRs = existingPRNumbers();
@@ -143,62 +183,19 @@ async function sync(config, options = {}) {
     .sort((a, b) => new Date(a.date) - new Date(b.date));
   console.log(`  ${myPRs.length} PRs by "${filter.commitAuthorName}" — ${newPRs.length} new`);
 
-  const hasGitWork = newCommits.length > 0 || newPRs.length > 0;
-
-  // ── Interleave commits + PRs in chronological order ───────────────────────
   if (withoutCommit) {
     console.log('Skipping commit/push step (--without-commit).');
+  } else if (newCommits.length > 0 || newPRs.length > 0) {
+    syncCommitRecords(newCommits, newPRs, ghName, ghEmail);
   } else {
-    if (!hasGitWork) {
-      console.log('No new git records to commit.');
-    }
-
-    const allItems = [
-      ...newCommits.map(c => ({ type: 'commit', date: c.date, data: c })),
-      ...newPRs.map(pr => ({ type: 'pr', date: pr.date, data: pr })),
-    ].sort((a, b) => new Date(a.date) - new Date(b.date));
-
-    console.log('');
-    for (const item of allItems) {
-      if (item.type === 'commit') {
-        const c = item.data;
-        writeRecord('commits', `${c.sha}.json`, c);
-        git(['add', `records/commits/${c.sha}.json`]);
-        gitCommit(c.message, c.date, ghName, ghEmail);
-        console.log(`  commit ${c.sha.slice(0, 7)} [${c.date.slice(0, 10)}] ${c.message.split('\n')[0].slice(0, 70)}`);
-      } else {
-        const pr = item.data;
-        writeRecord('prs', `${pr.number}.json`, pr);
-        git(['add', `records/prs/${pr.number}.json`]);
-        gitCommit(`PR #${pr.number}: ${pr.title}`, pr.date, ghName, ghEmail);
-        console.log(`  PR    #${pr.number}        [${pr.date.slice(0, 10)}] ${pr.title.slice(0, 70)}`);
-      }
-    }
-
-    if (hasGitWork) {
-      // ── Update index ──────────────────────────────────────────────────────
-      updateIndex(newCommits, newPRs);
-      git(['add', 'records/index.json']);
-      gitCommit(
-        `sync: update index (+${newCommits.length} commits, +${newPRs.length} PRs)`,
-        new Date().toISOString(),
-        ghName,
-        ghEmail
-      );
-
-      // ── Push main ────────────────────────────────────────────────────────
-      console.log('\nPushing to GitHub...');
-      git(['push', '--force', 'origin', 'HEAD:main']);
-    }
+    console.log('No new git records to commit.');
   }
 
-  // ── Create real GitHub Pull Requests ──────────────────────────────────────
   let ghPRsCreated = 0;
   if (withoutPr) {
     console.log('\nSkipping GitHub PR creation (--without-pr).');
   } else {
-    console.log('\nCreating GitHub Pull Requests...');
-    ghPRsCreated = await syncPRsToGithub(octokit, config, myPRs);
+    ghPRsCreated = await syncPrRecords(octokit, config, myPRs);
   }
 
   console.log(`\nDone. Synced ${newCommits.length} commit(s), ${newPRs.length} PR record(s), ${ghPRsCreated} GitHub PR(s) created.`);

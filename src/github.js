@@ -88,4 +88,13 @@ async function writeTargetFile(octokit, owner, repo, path, content, message, exi
   await octokit.rest.repos.createOrUpdateFileContents(params);
 }
 
-module.exports = { createClient, fetchCommits, fetchPullRequests, readTargetFile, writeTargetFile };
+/**
+ * Resolve the GitHub no-reply email for the authenticated token owner.
+ * GitHub no-reply format: {userId}+{login}@users.noreply.github.com
+ */
+async function resolveGithubNoReplyEmail(octokit) {
+  const { data: user } = await octokit.rest.users.getAuthenticated();
+  return `${user.id}+${user.login}@users.noreply.github.com`;
+}
+
+module.exports = { createClient, fetchCommits, fetchPullRequests, readTargetFile, writeTargetFile, resolveGithubNoReplyEmail };

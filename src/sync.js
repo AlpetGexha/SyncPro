@@ -4,6 +4,7 @@ const { spawnSync } = require('child_process');
 const { filterCommits } = require('./filter');
 const { readLocalCommits, readLocalPRs } = require('./git-local');
 const { syncPRsToGithub } = require('./github-prs');
+const { createClient, resolveGithubNoReplyEmail } = require('./github');
 
 const TARGET_CLONE_DIR = path.join(__dirname, '..', 'target-repo');
 
@@ -97,13 +98,27 @@ function gitCommit(message, date, ghName, ghEmail) {
   });
 }
 
-async function sync(config) {
+async function sync(config, options = {}) {
+  const { withoutCommit = false, withoutPr = false } = options;
   const { source, target, filter, githubIdentity } = config;
   const token = process.env.GITHUB_TOKEN;
   if (!token) throw new Error('GITHUB_TOKEN env var is required');
 
-  const ghName  = githubIdentity.name;
-  const ghEmail = githubIdentity.email;
+  const ghName = githubIdentity.name;
+
+  // Resolve no-reply email: config.json → GITHUB_NOREPLY_EMAIL env → API (then save to config.json)
+  let ghEmail = githubIdentity.email || process.env.GITHUB_NOREPLY_EMAIL;
+  if (!ghEmail) {
+    console.log('Resolving GitHub no-reply email from API...');
+    const octokit = createClient();
+    ghEmail = await resolveGithubNoReplyEmail(octokit);
+    console.log(`  Resolved: ${ghEmail}`);
+
+    const configPath = path.join(__dirname, '..', 'config.json');
+    const updatedConfig = { ...config, githubIdentity: { ...githubIdentity, email: ghEmail } };
+    fs.writeFileSync(configPath, JSON.stringify(updatedConfig, null, 2) + '\n');
+    console.log('  Saved to config.json — will not fetch again.\n');
+  }
 
   cloneOrUpdate(`https://${token}@github.com/${target.owner}/${target.repo}.git`);
 
@@ -129,51 +144,60 @@ async function sync(config) {
   const hasGitWork = newCommits.length > 0 || newPRs.length > 0;
 
   // ── Interleave commits + PRs in chronological order ───────────────────────
-  if (!hasGitWork) {
-    console.log('No new git records to commit.');
-  }
+  if (withoutCommit) {
+    console.log('Skipping commit/push step (--without-commit).');
+  } else {
+    if (!hasGitWork) {
+      console.log('No new git records to commit.');
+    }
 
-  const allItems = [
-    ...newCommits.map(c => ({ type: 'commit', date: c.date, data: c })),
-    ...newPRs.map(pr => ({ type: 'pr', date: pr.date, data: pr })),
-  ].sort((a, b) => new Date(a.date) - new Date(b.date));
+    const allItems = [
+      ...newCommits.map(c => ({ type: 'commit', date: c.date, data: c })),
+      ...newPRs.map(pr => ({ type: 'pr', date: pr.date, data: pr })),
+    ].sort((a, b) => new Date(a.date) - new Date(b.date));
 
-  console.log('');
-  for (const item of allItems) {
-    if (item.type === 'commit') {
-      const c = item.data;
-      writeRecord('commits', `${c.sha}.json`, c);
-      git(['add', `records/commits/${c.sha}.json`]);
-      gitCommit(c.message, c.date, ghName, ghEmail);
-      console.log(`  commit ${c.sha.slice(0, 7)} [${c.date.slice(0, 10)}] ${c.message.split('\n')[0].slice(0, 70)}`);
-    } else {
-      const pr = item.data;
-      writeRecord('prs', `${pr.number}.json`, pr);
-      git(['add', `records/prs/${pr.number}.json`]);
-      gitCommit(`PR #${pr.number}: ${pr.title}`, pr.date, ghName, ghEmail);
-      console.log(`  PR    #${pr.number}        [${pr.date.slice(0, 10)}] ${pr.title.slice(0, 70)}`);
+    console.log('');
+    for (const item of allItems) {
+      if (item.type === 'commit') {
+        const c = item.data;
+        writeRecord('commits', `${c.sha}.json`, c);
+        git(['add', `records/commits/${c.sha}.json`]);
+        gitCommit(c.message, c.date, ghName, ghEmail);
+        console.log(`  commit ${c.sha.slice(0, 7)} [${c.date.slice(0, 10)}] ${c.message.split('\n')[0].slice(0, 70)}`);
+      } else {
+        const pr = item.data;
+        writeRecord('prs', `${pr.number}.json`, pr);
+        git(['add', `records/prs/${pr.number}.json`]);
+        gitCommit(`PR #${pr.number}: ${pr.title}`, pr.date, ghName, ghEmail);
+        console.log(`  PR    #${pr.number}        [${pr.date.slice(0, 10)}] ${pr.title.slice(0, 70)}`);
+      }
+    }
+
+    if (hasGitWork) {
+      // ── Update index ──────────────────────────────────────────────────────
+      updateIndex(newCommits, newPRs);
+      git(['add', 'records/index.json']);
+      gitCommit(
+        `sync: update index (+${newCommits.length} commits, +${newPRs.length} PRs)`,
+        new Date().toISOString(),
+        ghName,
+        ghEmail
+      );
+
+      // ── Push main ────────────────────────────────────────────────────────
+      console.log('\nPushing to GitHub...');
+      git(['push', '--force', 'origin', 'HEAD:main']);
     }
   }
 
-  if (hasGitWork) {
-    // ── Update index ────────────────────────────────────────────────────────
-    updateIndex(newCommits, newPRs);
-    git(['add', 'records/index.json']);
-    gitCommit(
-      `sync: update index (+${newCommits.length} commits, +${newPRs.length} PRs)`,
-      new Date().toISOString(),
-      ghName,
-      ghEmail
-    );
-
-    // ── Push main ──────────────────────────────────────────────────────────
-    console.log('\nPushing to GitHub...');
-    git(['push', '--force', 'origin', 'HEAD:main']);
-  }
-
   // ── Create real GitHub Pull Requests ──────────────────────────────────────
-  console.log('\nCreating GitHub Pull Requests...');
-  const ghPRsCreated = await syncPRsToGithub(config, myPRs);
+  let ghPRsCreated = 0;
+  if (withoutPr) {
+    console.log('\nSkipping GitHub PR creation (--without-pr).');
+  } else {
+    console.log('\nCreating GitHub Pull Requests...');
+    ghPRsCreated = await syncPRsToGithub(config, myPRs);
+  }
 
   console.log(`\nDone. Synced ${newCommits.length} commit(s), ${newPRs.length} PR record(s), ${ghPRsCreated} GitHub PR(s) created.`);
 }

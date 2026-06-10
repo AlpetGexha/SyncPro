@@ -22,7 +22,9 @@ async function fetchExistingPRBranches(octokit, owner, repo) {
  *  - Creates branch  sync/pr-{number}  off main
  *  - Adds a markdown description file on that branch
  *  - Opens the PR with the original title + body
- *  - Closes it immediately (it was already merged in the source)
+ *  - Sets the PR state to match the source: merged PRs are merged, closed PRs are closed
+ *
+ * Returns the new mainSha after a merge (so subsequent PRs branch off the updated main).
  */
 async function createGithubPR(octokit, owner, repo, pr, mainSha) {
   const branchName = `sync/pr-${pr.number}`;
@@ -59,13 +61,26 @@ async function createGithubPR(octokit, owner, repo, pr, mainSha) {
     base: 'main',
   });
 
-  // 4. Close it (was already merged in source)
-  await octokit.rest.pulls.update({
-    owner,
-    repo,
-    pull_number: ghPR.number,
-    state: 'closed',
-  });
+  // 4. Set PR state to match the source status
+  if (pr.status === 'merged') {
+    await octokit.rest.pulls.merge({
+      owner,
+      repo,
+      pull_number: ghPR.number,
+      merge_method: 'squash',
+    });
+    // Return the updated main SHA so subsequent PRs branch off the merged commit
+    const { data: updatedRef } = await octokit.rest.git.getRef({ owner, repo, ref: 'heads/main' });
+    return updatedRef.object.sha;
+  } else {
+    await octokit.rest.pulls.update({
+      owner,
+      repo,
+      pull_number: ghPR.number,
+      state: 'closed',
+    });
+    return mainSha;
+  }
 }
 
 async function syncPRsToGithub(config, prs) {
@@ -83,11 +98,13 @@ async function syncPRsToGithub(config, prs) {
   console.log(`  ${prs.length} PRs total — ${pending.length} need GitHub PRs created`);
 
   let created = 0;
+  let currentMainSha = mainSha;
   for (const pr of pending) {
     try {
-      await createGithubPR(octokit, owner, repo, pr, mainSha);
+      currentMainSha = await createGithubPR(octokit, owner, repo, pr, currentMainSha);
       created++;
-      console.log(`  + GitHub PR #${pr.number}: ${pr.title.slice(0, 70)}`);
+      const statusLabel = pr.status === 'merged' ? 'merged' : 'closed';
+      console.log(`  + GitHub PR #${pr.number} [${statusLabel}]: ${pr.title.slice(0, 70)}`);
     } catch (err) {
       console.error(`  ! Failed PR #${pr.number}: ${err.message}`);
     }

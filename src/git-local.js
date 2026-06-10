@@ -89,7 +89,7 @@ function readLocalPRs(repoPath, branchAuthorName) {
     const branchAuthors = (branchCommits.stdout || '').toLowerCase();
     if (!branchAuthors.includes(authorLower)) continue;
 
-    prs.push({ number, title, description, date: date.trim(), mergeSha: sha.trim() });
+    prs.push({ number, title, description, date: date.trim(), mergeSha: sha.trim(), status: 'merged' });
   }
 
   return prs;

@@ -1,109 +1,87 @@
-const { createClient } = require('./github');
+const { withRetry } = require('./retry');
+const { PR_STATUS, MERGE_METHOD, BRANCH_PREFIX, PR_THREADS_DIR } = require('./constants');
 
-/**
- * Returns the set of PR branch names already on the remote
- * (e.g. "sync/pr-37" → already created).
- */
 async function fetchExistingPRBranches(octokit, owner, repo) {
   const existing = new Set();
   for await (const res of octokit.paginate.iterator(
     octokit.rest.git.listMatchingRefs,
-    { owner, repo, ref: 'heads/sync/pr-' }
+    { owner, repo, ref: `heads/${BRANCH_PREFIX}` }
   )) {
     for (const ref of res.data) {
-      existing.add(ref.ref); // e.g. "refs/heads/sync/pr-37"
+      existing.add(ref.ref);
     }
   }
   return existing;
 }
 
-/**
- * Create a real GitHub Pull Request for a single PR record.
- *  - Creates branch  sync/pr-{number}  off main
- *  - Adds a markdown description file on that branch
- *  - Opens the PR with the original title + body
- *  - Sets the PR state to match the source: merged PRs are merged, closed PRs are closed
- *
- * Returns the new mainSha after a merge (so subsequent PRs branch off the updated main).
- */
 async function createGithubPR(octokit, owner, repo, pr, mainSha) {
-  const branchName = `sync/pr-${pr.number}`;
+  const branchName = `${BRANCH_PREFIX}${pr.number}`;
   const branchRef  = `refs/heads/${branchName}`;
 
-  // 1. Create branch off current main
-  await octokit.rest.git.createRef({ owner, repo, ref: branchRef, sha: mainSha });
+  await withRetry(() => octokit.rest.git.createRef({ owner, repo, ref: branchRef, sha: mainSha }));
 
-  // 2. Add a file on the branch so the PR has a diff
-  const body = [
-    `# ${pr.title}`,
-    '',
-    pr.description || '',
-  ].join('\n').trim();
+  const fileBody = [`# ${pr.title}`, '', pr.description || ''].join('\n').trim();
 
-  await octokit.rest.repos.createOrUpdateFileContents({
+  await withRetry(() => octokit.rest.repos.createOrUpdateFileContents({
     owner,
     repo,
-    path: `pr-threads/${pr.number}.md`,
+    path: `${PR_THREADS_DIR}/${pr.number}.md`,
     message: `PR #${pr.number}: ${pr.title}`,
-    content: Buffer.from(body).toString('base64'),
+    content: Buffer.from(fileBody).toString('base64'),
     branch: branchName,
-  });
+  }));
 
-  // 3. Open the GitHub PR
-  const { data: ghPR } = await octokit.rest.pulls.create({
+  const statusNote = pr.status === PR_STATUS.MERGED
+    ? `originally merged ${pr.date.slice(0, 10)}`
+    : `originally closed ${pr.date.slice(0, 10)}`;
+
+  const { data: ghPR } = await withRetry(() => octokit.rest.pulls.create({
     owner,
     repo,
     title: `PR #${pr.number}: ${pr.title}`,
     body: pr.description
-      ? `${pr.description}\n\n---\n*Synced from internal repository — originally merged ${pr.date.slice(0, 10)}*`
-      : `*Synced from internal repository — originally merged ${pr.date.slice(0, 10)}*`,
+      ? `${pr.description}\n\n---\n*Synced from internal repository — ${statusNote}*`
+      : `*Synced from internal repository — ${statusNote}*`,
     head: branchName,
     base: 'main',
-  });
+  }));
 
-  // 4. Set PR state to match the source status
-  if (pr.status === 'merged') {
-    await octokit.rest.pulls.merge({
+  if (pr.status === PR_STATUS.MERGED) {
+    await withRetry(() => octokit.rest.pulls.merge({
       owner,
       repo,
       pull_number: ghPR.number,
-      merge_method: 'squash',
-    });
-    // Return the updated main SHA so subsequent PRs branch off the merged commit
-    const { data: updatedRef } = await octokit.rest.git.getRef({ owner, repo, ref: 'heads/main' });
+      merge_method: MERGE_METHOD,
+    }));
+    const { data: updatedRef } = await withRetry(() => octokit.rest.git.getRef({ owner, repo, ref: 'heads/main' }));
     return updatedRef.object.sha;
   } else {
-    await octokit.rest.pulls.update({
+    await withRetry(() => octokit.rest.pulls.update({
       owner,
       repo,
       pull_number: ghPR.number,
-      state: 'closed',
-    });
+      state: PR_STATUS.CLOSED,
+    }));
     return mainSha;
   }
 }
 
-async function syncPRsToGithub(config, prs) {
-  const octokit = createClient();
+async function syncPRsToGithub(octokit, config, prs) {
   const { owner, repo } = config.target;
 
-  // Get current main SHA once
-  const { data: mainRef } = await octokit.rest.git.getRef({ owner, repo, ref: 'heads/main' });
-  const mainSha = mainRef.object.sha;
+  const { data: mainRef } = await withRetry(() => octokit.rest.git.getRef({ owner, repo, ref: 'heads/main' }));
+  const existingBranches = await withRetry(() => fetchExistingPRBranches(octokit, owner, repo));
 
-  // Find already-created PR branches
-  const existingBranches = await fetchExistingPRBranches(octokit, owner, repo);
-
-  const pending = prs.filter(pr => !existingBranches.has(`refs/heads/sync/pr-${pr.number}`));
+  const pending = prs.filter(pr => !existingBranches.has(`refs/heads/${BRANCH_PREFIX}${pr.number}`));
   console.log(`  ${prs.length} PRs total — ${pending.length} need GitHub PRs created`);
 
   let created = 0;
-  let currentMainSha = mainSha;
+  let currentMainSha = mainRef.object.sha;
   for (const pr of pending) {
     try {
       currentMainSha = await createGithubPR(octokit, owner, repo, pr, currentMainSha);
       created++;
-      const statusLabel = pr.status === 'merged' ? 'merged' : 'closed';
+      const statusLabel = pr.status === PR_STATUS.MERGED ? 'merged' : 'closed';
       console.log(`  + GitHub PR #${pr.number} [${statusLabel}]: ${pr.title.slice(0, 70)}`);
     } catch (err) {
       console.error(`  ! Failed PR #${pr.number}: ${err.message}`);

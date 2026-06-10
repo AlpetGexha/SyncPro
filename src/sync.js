@@ -107,12 +107,12 @@ async function sync(config, options = {}) {
   if (!token) throw new Error('GITHUB_TOKEN env var is required');
 
   const ghName = githubIdentity.name;
+  const octokit = createClient();
 
   // Resolve no-reply email: config.json → GITHUB_NOREPLY_EMAIL env → API (then save to config.json)
   let ghEmail = githubIdentity.email || process.env.GITHUB_NOREPLY_EMAIL;
   if (!ghEmail) {
     console.log('Resolving GitHub no-reply email from API...');
-    const octokit = createClient();
     ghEmail = await resolveGithubNoReplyEmail(octokit);
     console.log(`  Resolved: ${ghEmail}`);
 
@@ -198,7 +198,7 @@ async function sync(config, options = {}) {
     console.log('\nSkipping GitHub PR creation (--without-pr).');
   } else {
     console.log('\nCreating GitHub Pull Requests...');
-    ghPRsCreated = await syncPRsToGithub(config, myPRs);
+    ghPRsCreated = await syncPRsToGithub(octokit, config, myPRs);
   }
 
   console.log(`\nDone. Synced ${newCommits.length} commit(s), ${newPRs.length} PR record(s), ${ghPRsCreated} GitHub PR(s) created.`);

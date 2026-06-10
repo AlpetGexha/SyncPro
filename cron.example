@@ -1,0 +1,18 @@
+# SyncPro cron job examples
+# Install with: crontab -e
+#
+# Logs are written to logs/sync-YYYY-MM-DD.log
+# Old lockfile cleanup: if the process crashes without releasing the lock,
+# delete .sync.lock manually before the next run.
+
+# Run every day at 02:00
+0 2 * * * /opt/lampp/htdocs/enginepro/.gemini/syncPro/sync.sh
+
+# Run every 6 hours
+0 */6 * * * /opt/lampp/htdocs/enginepro/.gemini/syncPro/sync.sh
+
+# Run every hour (without creating commits — PRs only)
+0 * * * * /opt/lampp/htdocs/enginepro/.gemini/syncPro/sync.sh --without-commit
+
+# Dry-run every 30 minutes (info mode — no writes, just log what would sync)
+*/30 * * * * /opt/lampp/htdocs/enginepro/.gemini/syncPro/sync.sh -i

@@ -5,6 +5,7 @@ const { filterCommits } = require('./filter');
 const { readLocalCommits, readLocalPRs } = require('./git-local');
 const { syncPRsToGithub } = require('./github-prs');
 const { createClient, resolveGithubNoReplyEmail } = require('./github');
+const { validateConfig } = require('./config-validator');
 
 const TARGET_CLONE_DIR = path.join(__dirname, '..', 'target-repo');
 
@@ -99,6 +100,7 @@ function gitCommit(message, date, ghName, ghEmail) {
 }
 
 async function sync(config, options = {}) {
+  validateConfig(config);
   const { withoutCommit = false, withoutPr = false } = options;
   const { source, target, filter, githubIdentity } = config;
   const token = process.env.GITHUB_TOKEN;

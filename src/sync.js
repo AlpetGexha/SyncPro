@@ -3,6 +3,7 @@ const fs = require('fs');
 const { spawnSync } = require('child_process');
 const { filterCommits } = require('./filter');
 const { readLocalCommits, readLocalPRs } = require('./git-local');
+const { syncPRsToGithub } = require('./github-prs');
 
 const TARGET_CLONE_DIR = path.join(__dirname, '..', 'target-repo');
 
@@ -21,20 +22,24 @@ function git(args, options = {}) {
 
 function cloneOrUpdate(targetUrl) {
   if (fs.existsSync(path.join(TARGET_CLONE_DIR, '.git'))) {
-    const check = spawnSync('git', ['rev-parse', '--abbrev-ref', '@{u}'], {
-      cwd: TARGET_CLONE_DIR, encoding: 'utf8',
-    });
-    if (check.status === 0) {
-      console.log('Pulling latest target repo...');
-      git(['pull', '--ff-only']);
-    } else {
-      console.log('No upstream tracking branch — skipping pull.');
+    console.log('Updating target repo...');
+    // Ensure we are on main and up to date
+    const branches = spawnSync('git', ['branch', '-r'], { cwd: TARGET_CLONE_DIR, encoding: 'utf8' });
+    if ((branches.stdout || '').includes('origin/main')) {
+      git(['fetch', 'origin']);
+      git(['checkout', 'main']);
+      git(['reset', '--hard', 'origin/main']);
     }
   } else {
     console.log('Cloning target repo...');
-    const result = spawnSync('git', ['clone', targetUrl, TARGET_CLONE_DIR], { encoding: 'utf8' });
+    const result = spawnSync('git', ['clone', '--branch', 'main', targetUrl, TARGET_CLONE_DIR], { encoding: 'utf8' });
     if (result.error) throw result.error;
-    if (result.status !== 0) throw new Error(`git clone failed:\n${result.stderr}`);
+    if (result.status !== 0) {
+      // main may not exist yet — clone default branch
+      const fallback = spawnSync('git', ['clone', targetUrl, TARGET_CLONE_DIR], { encoding: 'utf8' });
+      if (fallback.error) throw fallback.error;
+      if (fallback.status !== 0) throw new Error(`git clone failed:\n${fallback.stderr}`);
+    }
   }
 }
 
@@ -70,7 +75,8 @@ function updateIndex(newCommits, newPRs) {
     }
   }
 
-  const existingPRSet = new Set((index.prs || []).map(p => p.number));
+  index.prs = index.prs || [];
+  const existingPRSet = new Set(index.prs.map(p => p.number));
   for (const pr of newPRs) {
     if (!existingPRSet.has(pr.number)) {
       index.prs.push({ number: pr.number, title: pr.title, date: pr.date });
@@ -120,12 +126,13 @@ async function sync(config) {
     .sort((a, b) => new Date(a.date) - new Date(b.date));
   console.log(`  ${myPRs.length} PRs by "${filter.commitAuthorName}" — ${newPRs.length} new`);
 
-  if (newCommits.length === 0 && newPRs.length === 0) {
-    console.log('\nNothing new to sync.');
-    return;
-  }
+  const hasGitWork = newCommits.length > 0 || newPRs.length > 0;
 
   // ── Interleave commits + PRs in chronological order ───────────────────────
+  if (!hasGitWork) {
+    console.log('No new git records to commit.');
+  }
+
   const allItems = [
     ...newCommits.map(c => ({ type: 'commit', date: c.date, data: c })),
     ...newPRs.map(pr => ({ type: 'pr', date: pr.date, data: pr })),
@@ -148,20 +155,27 @@ async function sync(config) {
     }
   }
 
-  // ── Update index ──────────────────────────────────────────────────────────
-  updateIndex(newCommits, newPRs);
-  git(['add', 'records/index.json']);
-  gitCommit(
-    `sync: update index (+${newCommits.length} commits, +${newPRs.length} PRs)`,
-    new Date().toISOString(),
-    ghName,
-    ghEmail
-  );
+  if (hasGitWork) {
+    // ── Update index ────────────────────────────────────────────────────────
+    updateIndex(newCommits, newPRs);
+    git(['add', 'records/index.json']);
+    gitCommit(
+      `sync: update index (+${newCommits.length} commits, +${newPRs.length} PRs)`,
+      new Date().toISOString(),
+      ghName,
+      ghEmail
+    );
 
-  // ── Push ──────────────────────────────────────────────────────────────────
-  console.log('\nPushing to GitHub...');
-  git(['push', '--force', 'origin', 'HEAD:main']);
-  console.log(`\nDone. Synced ${newCommits.length} commit(s) and ${newPRs.length} PR(s).`);
+    // ── Push main ──────────────────────────────────────────────────────────
+    console.log('\nPushing to GitHub...');
+    git(['push', '--force', 'origin', 'HEAD:main']);
+  }
+
+  // ── Create real GitHub Pull Requests ──────────────────────────────────────
+  console.log('\nCreating GitHub Pull Requests...');
+  const ghPRsCreated = await syncPRsToGithub(config, myPRs);
+
+  console.log(`\nDone. Synced ${newCommits.length} commit(s), ${newPRs.length} PR record(s), ${ghPRsCreated} GitHub PR(s) created.`);
 }
 
 module.exports = { sync };

@@ -1,0 +1,22 @@
+{
+  "source": {
+    "type": "local-git",
+    "repoPath": "/opt/lampp/htdocs/enginepro",
+    "bitbucket": {
+      "workspace": "pritechdev",
+      "repo": "enginepro"
+    }
+  },
+  "target": {
+    "owner": "AlpetGexha",
+    "repo": "EnginePro-commits-sync"
+  },
+  "filter": {
+    "commitAuthorName": "Alpet",
+    "bitbucketAuthorAccountId": ""
+  },
+  "githubIdentity": {
+    "name": "Alpet Gexha",
+    "email": "50520333+AlpetGexha@users.noreply.github.com"
+  }
+}

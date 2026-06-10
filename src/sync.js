@@ -1,0 +1,167 @@
+const path = require('path');
+const fs = require('fs');
+const { spawnSync } = require('child_process');
+const { filterCommits } = require('./filter');
+const { readLocalCommits, readLocalPRs } = require('./git-local');
+
+const TARGET_CLONE_DIR = path.join(__dirname, '..', 'target-repo');
+
+function git(args, options = {}) {
+  const result = spawnSync('git', args, {
+    cwd: options.cwd || TARGET_CLONE_DIR,
+    encoding: 'utf8',
+    env: { ...process.env, ...options.env },
+  });
+  if (result.error) throw result.error;
+  if (result.status !== 0) {
+    throw new Error(`git ${args[0]} failed:\n${result.stderr}`);
+  }
+  return result.stdout.trim();
+}
+
+function cloneOrUpdate(targetUrl) {
+  if (fs.existsSync(path.join(TARGET_CLONE_DIR, '.git'))) {
+    const check = spawnSync('git', ['rev-parse', '--abbrev-ref', '@{u}'], {
+      cwd: TARGET_CLONE_DIR, encoding: 'utf8',
+    });
+    if (check.status === 0) {
+      console.log('Pulling latest target repo...');
+      git(['pull', '--ff-only']);
+    } else {
+      console.log('No upstream tracking branch — skipping pull.');
+    }
+  } else {
+    console.log('Cloning target repo...');
+    const result = spawnSync('git', ['clone', targetUrl, TARGET_CLONE_DIR], { encoding: 'utf8' });
+    if (result.error) throw result.error;
+    if (result.status !== 0) throw new Error(`git clone failed:\n${result.stderr}`);
+  }
+}
+
+function existingShas() {
+  const dir = path.join(TARGET_CLONE_DIR, 'records', 'commits');
+  if (!fs.existsSync(dir)) return new Set();
+  return new Set(fs.readdirSync(dir).map(f => f.replace('.json', '')));
+}
+
+function existingPRNumbers() {
+  const dir = path.join(TARGET_CLONE_DIR, 'records', 'prs');
+  if (!fs.existsSync(dir)) return new Set();
+  return new Set(fs.readdirSync(dir).map(f => parseInt(f.replace('.json', ''), 10)));
+}
+
+function writeRecord(subdir, filename, data) {
+  const dir = path.join(TARGET_CLONE_DIR, 'records', subdir);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, filename), JSON.stringify(data, null, 2));
+}
+
+function updateIndex(newCommits, newPRs) {
+  const indexPath = path.join(TARGET_CLONE_DIR, 'records', 'index.json');
+  let index = { commits: [], prs: [], lastSync: null };
+  if (fs.existsSync(indexPath)) {
+    index = JSON.parse(fs.readFileSync(indexPath, 'utf8'));
+  }
+
+  const existingShaSet = new Set(index.commits.map(c => c.sha));
+  for (const c of newCommits) {
+    if (!existingShaSet.has(c.sha)) {
+      index.commits.push({ sha: c.sha, date: c.date, message: c.message.split('\n')[0] });
+    }
+  }
+
+  const existingPRSet = new Set((index.prs || []).map(p => p.number));
+  for (const pr of newPRs) {
+    if (!existingPRSet.has(pr.number)) {
+      index.prs.push({ number: pr.number, title: pr.title, date: pr.date });
+    }
+  }
+
+  index.lastSync = new Date().toISOString();
+  fs.writeFileSync(indexPath, JSON.stringify(index, null, 2));
+}
+
+function gitCommit(message, date, ghName, ghEmail) {
+  git(['commit', '--message', message, '--date', date, '--author', `${ghName} <${ghEmail}>`], {
+    env: {
+      GIT_COMMITTER_DATE:  date,
+      GIT_COMMITTER_NAME:  ghName,
+      GIT_COMMITTER_EMAIL: ghEmail,
+    },
+  });
+}
+
+async function sync(config) {
+  const { source, target, filter, githubIdentity } = config;
+  const token = process.env.GITHUB_TOKEN;
+  if (!token) throw new Error('GITHUB_TOKEN env var is required');
+
+  const ghName  = githubIdentity.name;
+  const ghEmail = githubIdentity.email;
+
+  cloneOrUpdate(`https://${token}@github.com/${target.owner}/${target.repo}.git`);
+
+  // ── Commits ──────────────────────────────────────────────────────────────
+  console.log(`\nReading commits from local repo: ${source.repoPath}`);
+  const allCommits = readLocalCommits(source.repoPath);
+  const myCommits = filterCommits(allCommits, filter.commitAuthorName);
+  const alreadySyncedShas = existingShas();
+  const newCommits = myCommits
+    .filter(c => !alreadySyncedShas.has(c.sha))
+    .sort((a, b) => new Date(a.date) - new Date(b.date));
+  console.log(`  ${myCommits.length} / ${allCommits.length} commits by "${filter.commitAuthorName}" — ${newCommits.length} new`);
+
+  // ── PRs ───────────────────────────────────────────────────────────────────
+  console.log(`\nReading PRs from local repo...`);
+  const myPRs = readLocalPRs(source.repoPath, filter.commitAuthorName);
+  const alreadySyncedPRs = existingPRNumbers();
+  const newPRs = myPRs
+    .filter(pr => !alreadySyncedPRs.has(pr.number))
+    .sort((a, b) => new Date(a.date) - new Date(b.date));
+  console.log(`  ${myPRs.length} PRs by "${filter.commitAuthorName}" — ${newPRs.length} new`);
+
+  if (newCommits.length === 0 && newPRs.length === 0) {
+    console.log('\nNothing new to sync.');
+    return;
+  }
+
+  // ── Interleave commits + PRs in chronological order ───────────────────────
+  const allItems = [
+    ...newCommits.map(c => ({ type: 'commit', date: c.date, data: c })),
+    ...newPRs.map(pr => ({ type: 'pr', date: pr.date, data: pr })),
+  ].sort((a, b) => new Date(a.date) - new Date(b.date));
+
+  console.log('');
+  for (const item of allItems) {
+    if (item.type === 'commit') {
+      const c = item.data;
+      writeRecord('commits', `${c.sha}.json`, c);
+      git(['add', `records/commits/${c.sha}.json`]);
+      gitCommit(c.message, c.date, ghName, ghEmail);
+      console.log(`  commit ${c.sha.slice(0, 7)} [${c.date.slice(0, 10)}] ${c.message.split('\n')[0].slice(0, 70)}`);
+    } else {
+      const pr = item.data;
+      writeRecord('prs', `${pr.number}.json`, pr);
+      git(['add', `records/prs/${pr.number}.json`]);
+      gitCommit(`PR #${pr.number}: ${pr.title}`, pr.date, ghName, ghEmail);
+      console.log(`  PR    #${pr.number}        [${pr.date.slice(0, 10)}] ${pr.title.slice(0, 70)}`);
+    }
+  }
+
+  // ── Update index ──────────────────────────────────────────────────────────
+  updateIndex(newCommits, newPRs);
+  git(['add', 'records/index.json']);
+  gitCommit(
+    `sync: update index (+${newCommits.length} commits, +${newPRs.length} PRs)`,
+    new Date().toISOString(),
+    ghName,
+    ghEmail
+  );
+
+  // ── Push ──────────────────────────────────────────────────────────────────
+  console.log('\nPushing to GitHub...');
+  git(['push', '--force', 'origin', 'HEAD:main']);
+  console.log(`\nDone. Synced ${newCommits.length} commit(s) and ${newPRs.length} PR(s).`);
+}
+
+module.exports = { sync };

@@ -136,7 +136,7 @@ async function sync(config, options = {}) {
 
   // ── PRs ───────────────────────────────────────────────────────────────────
   console.log(`\nReading PRs from local repo...`);
-  const myPRs = readLocalPRs(source.repoPath, filter.commitAuthorName);
+  const myPRs = await readLocalPRs(source.repoPath, filter.commitAuthorName);
   const alreadySyncedPRs = existingPRNumbers();
   const newPRs = myPRs
     .filter(pr => !alreadySyncedPRs.has(pr.number))

@@ -26,6 +26,8 @@ function git(args, options = {}) {
 function cloneOrUpdate(targetUrl) {
   if (fs.existsSync(path.join(TARGET_CLONE_DIR, '.git'))) {
     console.log('Updating target repo...');
+    // Re-apply the current token in case it was rotated since the initial clone
+    git(['remote', 'set-url', 'origin', targetUrl]);
     // Ensure we are on main and up to date
     const branches = spawnSync('git', ['branch', '-r'], { cwd: TARGET_CLONE_DIR, encoding: 'utf8' });
     if ((branches.stdout || '').includes('origin/main')) {
@@ -166,6 +168,10 @@ async function sync(config, options = {}) {
 
   cloneOrUpdate(`https://${token}@github.com/${target.owner}/${target.repo}.git`);
 
+  const authorLabel = Array.isArray(filter.commitAuthorName)
+    ? filter.commitAuthorName.join('", "')
+    : filter.commitAuthorName;
+
   console.log(`\nReading commits from local repo: ${source.repoPath}`);
   const allCommits = readLocalCommits(source.repoPath);
   const myCommits = filterCommits(allCommits, filter.commitAuthorName);
@@ -173,7 +179,7 @@ async function sync(config, options = {}) {
   const newCommits = myCommits
     .filter(c => !alreadySyncedShas.has(c.sha))
     .sort((a, b) => new Date(a.date) - new Date(b.date));
-  console.log(`  ${myCommits.length} / ${allCommits.length} commits by "${filter.commitAuthorName}" — ${newCommits.length} new`);
+  console.log(`  ${myCommits.length} / ${allCommits.length} commits by "${authorLabel}" — ${newCommits.length} new`);
 
   console.log(`\nReading PRs from local repo...`);
   const myPRs = await readLocalPRs(source.repoPath, filter.commitAuthorName);
@@ -181,7 +187,7 @@ async function sync(config, options = {}) {
   const newPRs = myPRs
     .filter(pr => !alreadySyncedPRs.has(pr.number))
     .sort((a, b) => new Date(a.date) - new Date(b.date));
-  console.log(`  ${myPRs.length} PRs by "${filter.commitAuthorName}" — ${newPRs.length} new`);
+  console.log(`  ${myPRs.length} PRs by "${authorLabel}" — ${newPRs.length} new`);
 
   if (withoutCommit) {
     console.log('Skipping commit/push step (--without-commit).');

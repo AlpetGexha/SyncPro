@@ -12,7 +12,7 @@
     "repo": "EnginePro-commits-sync"
   },
   "filter": {
-    "commitAuthorName": "Alpet",
+    "commitAuthorName": ["Alpet", "Claude (perf-fix)", "dev03"],
     "bitbucketAuthorAccountId": ""
   },
   "githubIdentity": {

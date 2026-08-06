@@ -54,7 +54,8 @@ async function readLocalPRs(repoPath, branchAuthorName) {
   if (result.error) throw result.error;
   if (result.status !== 0) throw new Error(`git log --merges failed: ${result.stderr}`);
 
-  const authorLower = branchAuthorName.toLowerCase();
+  const authorNames = (Array.isArray(branchAuthorName) ? branchAuthorName : [branchAuthorName])
+    .map(n => n.toLowerCase());
 
   const candidates = result.stdout
     .split('\x1e')
@@ -84,7 +85,8 @@ async function readLocalPRs(repoPath, branchAuthorName) {
         ['log', `${candidate.sha}^1..${candidate.sha}^2`, '--format=%an'],
         { cwd: repoPath }
       );
-      return stdout.toLowerCase().includes(authorLower) ? candidate : null;
+      const stdoutLower = stdout.toLowerCase();
+      return authorNames.some(name => stdoutLower.includes(name)) ? candidate : null;
     })
   );
 

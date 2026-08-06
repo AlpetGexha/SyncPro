@@ -8,7 +8,8 @@ function validateConfig(config) {
   ];
 
   for (const [key, value] of required) {
-    if (!value) throw new Error(`config.json is missing required field: ${key}`);
+    const missing = Array.isArray(value) ? value.length === 0 : !value;
+    if (missing) throw new Error(`config.json is missing required field: ${key}`);
   }
 }
 

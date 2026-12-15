@@ -12,9 +12,9 @@ const syncRoot = path.resolve(root, '..');
 const LOOPBACK = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
 
 /**
- * Every address this machine answers on. The server binds 0.0.0.0 so the
- * console can be read from a phone or another desk, but "this machine" then has
- * to be judged by host rather than by interface — a browser on this very box
+ * Every address this machine answers on. The server binds 127.0.0.1 unless
+ * started with `npm run dev:lan`; bound to 0.0.0.0, "this machine" has to be
+ * judged by host rather than by interface — a browser on this very box then
  * arrives from the LAN address, not from loopback.
  */
 function localAddresses() {
@@ -386,7 +386,7 @@ function watchSyncData() {
 }
 
 export default defineConfig({
-  server: { host: '0.0.0.0', port: 9997 },
+  server: { host: '127.0.0.1', port: 9997 },
   devToolbar: { enabled: false },
   vite: {
     plugins: [watchSyncData(), statusApi(), runApi(), unlockApi(), scrubApi(), mergeApi()],

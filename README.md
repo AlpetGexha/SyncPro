@@ -123,7 +123,7 @@ directly, so the two can never disagree about what counts as your commit.
 ```bash
 cd .claude/syncPro/front
 npm install
-npm run dev          # http://0.0.0.0:9997
+npm run dev          # http://127.0.0.1:9997 (this machine only)
 ```
 
 | Page | What it answers |
@@ -138,9 +138,11 @@ Actions: **Dry run** (`-i`), **Sync now**, **Records only** (`--without-pr`),
 **PRs only** (`--without-commit`), plus **Clear lock** and **Scrub logs** where
 the health checks find a reason for them.
 
-Reading is open to the LAN; the four write endpoints are refused from any other
-machine unless you start it with `SYNCPRO_ALLOW_LAN=1`. There is no
-authentication — do not expose port 9997 beyond a trusted network.
+The console listens on 127.0.0.1 only. `npm run dev:lan` opens it to the LAN
+for reading — commit messages, PR titles and contributor emails included — while
+the four write endpoints stay refused from any other machine unless you also set
+`SYNCPRO_ALLOW_LAN=1`. There is no authentication — use `dev:lan` only on a
+trusted network.
 
 Tests: `cd front && npm test`.
 

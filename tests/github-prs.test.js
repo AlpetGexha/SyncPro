@@ -64,16 +64,18 @@ const merged = (number) => ({ number, title: `PR ${number}`, description: '', da
 
 jest.setTimeout(20000);
 
+const fast = { pauseMs: 0 };
+
 test('every pull request in a batch is created and merged', async () => {
   const { octokit, state } = fakeGithub();
-  const created = await syncPRsToGithub(octokit, config, [merged(1), merged(2), merged(3)]);
+  const created = await syncPRsToGithub(octokit, config, [merged(1), merged(2), merged(3)], fast);
   expect(created).toBe(3);
   expect(state.merges).toBe(3);
 });
 
 test('each pull request re-reads main instead of reusing a cached sha', async () => {
   const { octokit, calls } = fakeGithub();
-  await syncPRsToGithub(octokit, config, [merged(1), merged(2), merged(3)]);
+  await syncPRsToGithub(octokit, config, [merged(1), merged(2), merged(3)], fast);
   // One read per PR. The old code read main once up front and threaded it.
   expect(calls.getRef).toBe(3);
 });
@@ -96,7 +98,7 @@ test('a pull request that cannot merge does not poison the ones after it', async
     return original(args);
   };
 
-  const created = await syncPRsToGithub(octokit, config, [merged(1), merged(2), merged(3)]);
+  const created = await syncPRsToGithub(octokit, config, [merged(1), merged(2), merged(3)], fast);
 
   expect(seenFirst).toBeGreaterThan(1); // 405 was retried, not given up on
   expect(created).toBe(2); // the two healthy ones still went through
@@ -105,13 +107,20 @@ test('a pull request that cannot merge does not poison the ones after it', async
 
 test('a transient 405 on merge is retried rather than failing the pull request', async () => {
   const { octokit, state } = fakeGithub({ failMergeOnce: 1 });
-  const created = await syncPRsToGithub(octokit, config, [merged(1)]);
+  const created = await syncPRsToGithub(octokit, config, [merged(1)], fast);
   expect(created).toBe(1);
   expect(state.merges).toBe(1);
 });
 
 test('a main that cannot be read fails the run instead of every pull request quietly', async () => {
   const { octokit, state } = fakeGithub({ mainMissing: true });
-  await expect(syncPRsToGithub(octokit, config, [merged(1), merged(2)])).rejects.toThrow('Not Found');
+  await expect(syncPRsToGithub(octokit, config, [merged(1), merged(2)], fast)).rejects.toThrow('Not Found');
   expect(state.merges).toBe(0);
+});
+
+test('a run creates at most maxPerRun pull requests and leaves the rest for the next', async () => {
+  const { octokit, state } = fakeGithub();
+  const created = await syncPRsToGithub(octokit, config, [merged(1), merged(2), merged(3)], { ...fast, maxPerRun: 2 });
+  expect(created).toBe(2);
+  expect(state.branches.size).toBe(2);
 });

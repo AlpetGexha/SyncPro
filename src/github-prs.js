@@ -1,5 +1,5 @@
 const { withRetry } = require('./retry');
-const { PR_STATUS, MERGE_METHOD, BRANCH_PREFIX, PR_THREADS_DIR } = require('./constants');
+const { PR_STATUS, MERGE_METHOD, BRANCH_PREFIX, PR_THREADS_DIR, PR_BATCH } = require('./constants');
 
 async function fetchExistingPRBranches(octokit, owner, repo) {
   const existing = new Set();
@@ -86,16 +86,31 @@ async function createGithubPR(octokit, owner, repo, pr, mainSha) {
   }
 }
 
-async function syncPRsToGithub(octokit, config, prs) {
+/**
+ * Capped and paced to stay under GitHub's secondary rate limits (see
+ * PR_BATCH): a PR cut off mid-way leaves a branch with no pull request, which
+ * later runs skip, so it is never safe to run into the limit.
+ */
+async function syncPRsToGithub(
+  octokit,
+  config,
+  prs,
+  { maxPerRun = PR_BATCH.MAX_PER_RUN, pauseMs = PR_BATCH.PAUSE_MS } = {}
+) {
   const { owner, repo } = config.target;
 
   const existingBranches = await withRetry(() => fetchExistingPRBranches(octokit, owner, repo));
 
   const pending = prs.filter(pr => !existingBranches.has(`refs/heads/${BRANCH_PREFIX}${pr.number}`));
+  const batch = pending.slice(0, maxPerRun);
   console.log(`  ${prs.length} PRs total — ${pending.length} need GitHub PRs created`);
+  if (batch.length < pending.length) {
+    console.log(`  Creating ${batch.length} this run; ${pending.length - batch.length} wait for the next run.`);
+  }
 
   let created = 0;
-  for (const pr of pending) {
+  for (const [i, pr] of batch.entries()) {
+    if (i > 0 && pauseMs > 0) await new Promise(r => setTimeout(r, pauseMs));
     // Outside the per-PR catch: when main cannot be read no PR can be created,
     // and the run must fail instead of logging one failure per PR and exiting 0.
     const mainSha = await readMainSha(octokit, owner, repo);

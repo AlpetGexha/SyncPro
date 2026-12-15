@@ -201,6 +201,10 @@ records/
   job writes to stderr, and nothing was ever written there. A failed run now
   puts a summary and the last 25 log lines on stderr; a successful one stays
   silent. Set `MAILTO` in the crontab (see `cron.example`).
+- **PRs are opened in batches.** Each run opens at most 100 GitHub PRs, 3 s
+  apart, to stay under GitHub's write limits (about 80 a minute, 500 an hour).
+  Running into the limit mid-PR would leave a branch with no pull request,
+  which later runs skip. A larger backlog drains over several runs.
 - **Force-push**: the script uses `--force` when pushing to `main`. This is intentional — it replays history in chronological order. Do not use the target repo for anything else.
 - **PR detection**: PRs are extracted from Bitbucket-style merge commit messages (`Merged in <branch> (pull request #N)`). This works without any Bitbucket credentials.
 - **Author filter**: `commitAuthorName` is matched case-insensitively as a substring, so `"Alpet"` matches `"Alpet Gexha"`.

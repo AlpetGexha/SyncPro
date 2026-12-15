@@ -1,0 +1,120 @@
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { execFileSync, spawn } = require('child_process');
+
+// Never the real .sync.lock: a cron run may be holding it while the suite runs.
+const DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'syncpro-lock-'));
+const LOCK_FILE = path.join(DIR, '.sync.lock');
+const FAKE_SYNC = path.join(DIR, 'index.js');
+fs.writeFileSync(FAKE_SYNC, 'setInterval(() => {}, 1000);');
+process.env.SYNCPRO_LOCK_FILE = LOCK_FILE;
+
+const { acquireLock, releaseLock, isRunning, removeStaleLock } = require('../src/lock');
+
+const childEnv = { ...process.env, SYNCPRO_LOCK_FILE: LOCK_FILE };
+const readLock = () => fs.readFileSync(LOCK_FILE, 'utf8').trim();
+
+/** A live process that looks like a sync run: `node …/index.js`. */
+const startFakeSync = () => spawn(process.execPath, [FAKE_SYNC], { stdio: 'ignore' });
+
+afterEach(() => {
+  try { fs.unlinkSync(LOCK_FILE); } catch {}
+});
+
+afterAll(() => {
+  fs.rmSync(DIR, { recursive: true, force: true });
+});
+
+test('a live PID is recognised, a dead one is not', () => {
+  expect(isRunning(process.pid)).toBe(true);
+  expect(isRunning(2147483646)).toBe(false); // above pid_max, cannot exist
+  expect(isRunning(NaN)).toBe(false);
+});
+
+test('acquiring writes this process id', () => {
+  acquireLock();
+  expect(readLock()).toBe(String(process.pid));
+});
+
+test('a lock held by a live sync run is refused', () => {
+  const holder = startFakeSync();
+  try {
+    fs.writeFileSync(LOCK_FILE, String(holder.pid));
+    let error;
+    try { acquireLock(); } catch (err) { error = err; }
+    expect(error.message).toMatch(/already running/);
+    expect(error.code).toBe('ELOCKED');
+    expect(readLock()).toBe(String(holder.pid));
+  } finally {
+    holder.kill();
+  }
+});
+
+/**
+ * The regression. A bare existence check meant one crashed run disabled every
+ * later run — including every cron run — permanently and silently.
+ */
+test('a lock left by a dead process is reclaimed, not obeyed forever', () => {
+  fs.writeFileSync(LOCK_FILE, '2147483646');
+  expect(() => acquireLock()).not.toThrow();
+  expect(readLock()).toBe(String(process.pid));
+});
+
+test('a lock whose PID now belongs to an unrelated process is reclaimed', () => {
+  const stranger = spawn('sleep', ['10'], { stdio: 'ignore' });
+  try {
+    fs.writeFileSync(LOCK_FILE, String(stranger.pid));
+    expect(() => acquireLock()).not.toThrow();
+    expect(readLock()).toBe(String(process.pid));
+  } finally {
+    stranger.kill();
+  }
+});
+
+test('a garbage lock file does not wedge the tool', () => {
+  fs.writeFileSync(LOCK_FILE, 'not-a-pid');
+  expect(() => acquireLock()).not.toThrow();
+});
+
+test('reclaiming never deletes a lock a live run has just taken', () => {
+  const holder = startFakeSync();
+  try {
+    fs.writeFileSync(LOCK_FILE, String(holder.pid));
+    expect(removeStaleLock()).toBe(false);
+    expect(readLock()).toBe(String(holder.pid));
+  } finally {
+    holder.kill();
+  }
+});
+
+test('releasing never removes a lock belonging to another run', () => {
+  fs.writeFileSync(LOCK_FILE, '2147483646');
+  releaseLock();
+  expect(fs.existsSync(LOCK_FILE)).toBe(true);
+});
+
+test('the lock is released when the process is interrupted', () => {
+  // A real child, really signalled — process.on('SIGINT') cannot be faked.
+  const script = `
+    const { acquireLock } = require(${JSON.stringify(path.join(__dirname, '..', 'src', 'lock.js'))});
+    acquireLock();
+    process.send && process.send('locked');
+    setTimeout(() => {}, 10000);
+  `;
+  const child = spawn(process.execPath, ['-e', script], { stdio: 'ignore', env: childEnv });
+
+  // Wait for the lock to appear, then interrupt.
+  const deadline = Date.now() + 5000;
+  while (!fs.existsSync(LOCK_FILE) && Date.now() < deadline) {
+    execFileSync('sleep', ['0.05']);
+  }
+  expect(fs.existsSync(LOCK_FILE)).toBe(true);
+
+  child.kill('SIGINT');
+  const gone = Date.now() + 5000;
+  while (fs.existsSync(LOCK_FILE) && Date.now() < gone) {
+    execFileSync('sleep', ['0.05']);
+  }
+  expect(fs.existsSync(LOCK_FILE)).toBe(false);
+});

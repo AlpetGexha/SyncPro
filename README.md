@@ -34,7 +34,7 @@ Re-running is safe — already-synced items are skipped.
 ### 1. Install dependencies
 
 ```bash
-cd .gemini/syncPro
+cd .claude/syncPro
 npm install
 ```
 
@@ -86,7 +86,7 @@ Using this email ensures every commit is linked to your GitHub account and count
 ## Usage
 
 ```bash
-cd .gemini/syncPro
+cd .claude/syncPro
 node index.js
 ```
 
@@ -114,6 +114,38 @@ Done. Synced 0 commit(s) and 3 PR(s).
 
 ---
 
+## Console (web UI)
+
+A small Astro app in `front/` that reads the same data the CLI does and can start
+runs. Nothing is duplicated: it imports `src/git-local.js` and `src/filter.js`
+directly, so the two can never disagree about what counts as your commit.
+
+```bash
+cd .claude/syncPro/front
+npm install
+npm run dev          # http://0.0.0.0:9997
+```
+
+| Page | What it answers |
+|------|-----------------|
+| Overview | Is the mirror current, and what is blocking it — each finding with the button that fixes it |
+| Pending | Exactly what the next run would push, and which PR records never became a GitHub pull request |
+| Activity | The contribution graph as computed from the source repo, with unmirrored days ringed |
+| Runs | Every run in `logs/`, its transcript, and the real success rate |
+| Config | Source, target, identity, which credentials are set, and every author the filter ignores |
+
+Actions: **Dry run** (`-i`), **Sync now**, **Records only** (`--without-pr`),
+**PRs only** (`--without-commit`), plus **Clear lock** and **Scrub logs** where
+the health checks find a reason for them.
+
+Reading is open to the LAN; the four write endpoints are refused from any other
+machine unless you start it with `SYNCPRO_ALLOW_LAN=1`. There is no
+authentication — do not expose port 9997 beyond a trusted network.
+
+Tests: `cd front && npm test`.
+
+---
+
 ## Project structure
 
 ```
@@ -128,7 +160,8 @@ syncPro/
 │   ├── git-local.js  # Read commits and PRs from local git history
 │   ├── filter.js     # Author filtering
 │   ├── github.js     # GitHub API client (Octokit)
-│   └── bitbucket.js  # Bitbucket API client (optional, for future use)
+│   └── github-prs.js # Opens the mirrored pull requests on GitHub
+├── front/            # Astro console on :9997 (see above)
 └── target-repo/      # Local clone of target repo (gitignored, auto-managed)
 ```
 
@@ -149,6 +182,23 @@ records/
 
 ## Notes
 
+- **Credentials never touch disk.** The remote URL is plain
+  `https://github.com/<owner>/<repo>.git`; the token is supplied per-call through
+  a `credential.helper` that reads `$GITHUB_TOKEN` from the environment. Earlier
+  versions embedded the token in the remote URL, which git wrote into
+  `target-repo/.git/config` and echoed in plain text whenever a fetch failed —
+  that is how live tokens reached `logs/`. If you are upgrading, the first run
+  rewrites the stored URL, but **scrub `logs/` and rotate the token**, because
+  the old ones are still in the history.
+- **The lock reclaims itself.** `.sync.lock` is honoured only while its PID is
+  alive; a lock left by a crashed or killed run is taken over with a note, and
+  the process releases it on `SIGINT`/`SIGTERM`/exit. Previously any unclean
+  death disabled every later run — cron included — permanently and silently.
+- **Failures reach cron.** `sync.sh` sends everything to the log, which used to
+  mean a scheduled run could fail forever without saying so — cron mails what a
+  job writes to stderr, and nothing was ever written there. A failed run now
+  puts a summary and the last 25 log lines on stderr; a successful one stays
+  silent. Set `MAILTO` in the crontab (see `cron.example`).
 - **Force-push**: the script uses `--force` when pushing to `main`. This is intentional — it replays history in chronological order. Do not use the target repo for anything else.
 - **PR detection**: PRs are extracted from Bitbucket-style merge commit messages (`Merged in <branch> (pull request #N)`). This works without any Bitbucket credentials.
 - **Author filter**: `commitAuthorName` is matched case-insensitively as a substring, so `"Alpet"` matches `"Alpet Gexha"`.

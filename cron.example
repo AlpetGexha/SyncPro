@@ -2,17 +2,24 @@
 # Install with: crontab -e
 #
 # Logs are written to logs/sync-YYYY-MM-DD.log
-# Old lockfile cleanup: if the process crashes without releasing the lock,
-# delete .sync.lock manually before the next run.
+#
+# Failure reporting: a successful run prints nothing, so cron stays quiet. A
+# failed run writes a summary and the last 25 log lines to stderr, which cron
+# mails to MAILTO. Set it, or a broken sync is invisible until someone opens
+# the console.
+MAILTO=you@example.com
+#
+# Stale locks clean themselves up: a lock whose process is gone is reclaimed by
+# the next run, so a crash no longer wedges the schedule permanently.
 
 # Run every day at 02:00
-0 2 * * * /opt/lampp/htdocs/enginepro/.gemini/syncPro/sync.sh
+0 2 * * * /opt/lampp/htdocs/enginepro/.claude/syncPro/sync.sh
 
 # Run every 6 hours
-0 */6 * * * /opt/lampp/htdocs/enginepro/.gemini/syncPro/sync.sh
+0 */6 * * * /opt/lampp/htdocs/enginepro/.claude/syncPro/sync.sh
 
 # Run every hour (without creating commits — PRs only)
-0 * * * * /opt/lampp/htdocs/enginepro/.gemini/syncPro/sync.sh --without-commit
+0 * * * * /opt/lampp/htdocs/enginepro/.claude/syncPro/sync.sh --without-commit
 
 # Dry-run every 30 minutes (info mode — no writes, just log what would sync)
-*/30 * * * * /opt/lampp/htdocs/enginepro/.gemini/syncPro/sync.sh -i
+*/30 * * * * /opt/lampp/htdocs/enginepro/.claude/syncPro/sync.sh -i

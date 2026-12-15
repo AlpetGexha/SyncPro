@@ -14,6 +14,22 @@ async function fetchExistingPRBranches(octokit, owner, repo) {
   return existing;
 }
 
+/** main's tip, read fresh. Never cache this across pull requests — see below. */
+async function readMainSha(octokit, owner, repo) {
+  const { data } = await withRetry(() => octokit.rest.git.getRef({ owner, repo, ref: 'heads/main' }));
+  return data.object.sha;
+}
+
+/**
+ * Branch from main, commit the thread file, open the pull request, merge it.
+ *
+ * The caller reads the base sha fresh for each pull request. It used to be
+ * carried across the whole loop in one `currentMainSha`
+ * variable that was only updated when a PR merged cleanly — so the first
+ * failure froze it, and every later PR was branched from a main that no longer
+ * existed. GitHub then answered 409 on the merge, which failed the next one the
+ * same way: one stuck PR reliably stuck all of its successors.
+ */
 async function createGithubPR(octokit, owner, repo, pr, mainSha) {
   const branchName = `${BRANCH_PREFIX}${pr.number}`;
   const branchRef  = `refs/heads/${branchName}`;
@@ -47,14 +63,19 @@ async function createGithubPR(octokit, owner, repo, pr, mainSha) {
   }));
 
   if (pr.status === PR_STATUS.MERGED) {
-    await withRetry(() => octokit.rest.pulls.merge({
-      owner,
-      repo,
-      pull_number: ghPR.number,
-      merge_method: MERGE_METHOD,
-    }));
-    const { data: updatedRef } = await withRetry(() => octokit.rest.git.getRef({ owner, repo, ref: 'heads/main' }));
-    return updatedRef.object.sha;
+    // "Base branch was modified" is GitHub still reconciling the merge that
+    // landed a moment ago, not a real conflict — its own message asks you to try
+    // again. It arrives as 405 ("merge cannot be performed"); 409 is kept for
+    // the head-sha variant.
+    await withRetry(
+      () => octokit.rest.pulls.merge({
+        owner,
+        repo,
+        pull_number: ghPR.number,
+        merge_method: MERGE_METHOD,
+      }),
+      { retryOn: [405, 409] }
+    );
   } else {
     await withRetry(() => octokit.rest.pulls.update({
       owner,
@@ -62,24 +83,24 @@ async function createGithubPR(octokit, owner, repo, pr, mainSha) {
       pull_number: ghPR.number,
       state: PR_STATUS.CLOSED,
     }));
-    return mainSha;
   }
 }
 
 async function syncPRsToGithub(octokit, config, prs) {
   const { owner, repo } = config.target;
 
-  const { data: mainRef } = await withRetry(() => octokit.rest.git.getRef({ owner, repo, ref: 'heads/main' }));
   const existingBranches = await withRetry(() => fetchExistingPRBranches(octokit, owner, repo));
 
   const pending = prs.filter(pr => !existingBranches.has(`refs/heads/${BRANCH_PREFIX}${pr.number}`));
   console.log(`  ${prs.length} PRs total — ${pending.length} need GitHub PRs created`);
 
   let created = 0;
-  let currentMainSha = mainRef.object.sha;
   for (const pr of pending) {
+    // Outside the per-PR catch: when main cannot be read no PR can be created,
+    // and the run must fail instead of logging one failure per PR and exiting 0.
+    const mainSha = await readMainSha(octokit, owner, repo);
     try {
-      currentMainSha = await createGithubPR(octokit, owner, repo, pr, currentMainSha);
+      await createGithubPR(octokit, owner, repo, pr, mainSha);
       created++;
       const statusLabel = pr.status === PR_STATUS.MERGED ? 'merged' : 'closed';
       console.log(`  + GitHub PR #${pr.number} [${statusLabel}]: ${pr.title.slice(0, 70)}`);

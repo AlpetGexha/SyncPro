@@ -1,0 +1,108 @@
+---
+/**
+ * The four things a person can start from here, and what each one actually does.
+ *
+ * Named by consequence rather than by flag: "Dry run" is the safe one and is
+ * offered first, because everything else force-pushes to a public repo and
+ * opens real pull requests on GitHub.
+ */
+const modes = [
+  { mode: 'info', label: 'Dry run', kind: 'ghost', hint: 'Scan only (-i). Writes nothing, pushes nothing.' },
+  { mode: 'full', label: 'Sync now', kind: 'primary', hint: 'Records + push + open GitHub PRs. The full run.' },
+  { mode: 'without-pr', label: 'Records only', kind: 'ghost', hint: 'Commit records and push, but open no GitHub PRs.' },
+  { mode: 'without-commit', label: 'PRs only', kind: 'ghost', hint: 'Open missing GitHub PRs without writing new records.' },
+];
+---
+
+<div class="panel" style="padding: 1rem">
+  <div class="btn-row" id="actions">
+    {
+      modes.map((item) => (
+        <button
+          class="btn"
+          data-kind={item.kind}
+          data-action="run"
+          data-mode={item.mode}
+          title={item.hint}
+          type="button"
+        >
+          {item.label}
+        </button>
+      ))
+    }
+    <span style="flex: 1"></span>
+    <slot />
+  </div>
+  <div class="toast" id="action-toast">Runs are started detached — they outlive this page.</div>
+  <pre class="transcript" id="run-tail" style="margin-top: 0.75rem; display: none"></pre>
+</div>
+
+<script is:inline>
+  /**
+   * One handler for every action button on the page, wherever it sits — the
+   * run row here and the "Clear lock" / "Scrub logs" buttons the health checks
+   * render next to their own findings.
+   *
+   * A run returns 202 with a pid, not a result: a sync takes tens of seconds.
+   * So the button reports "started" and the rail's poller — which speeds up to
+   * 4s while something is in flight — is what eventually reloads the page.
+   */
+  (() => {
+    const toast = document.getElementById('action-toast');
+    const tail = document.getElementById('run-tail');
+
+    const say = (text, tone) => {
+      if (!toast) return;
+      toast.textContent = text;
+      toast.dataset.tone = tone || '';
+    };
+
+    const endpoints = { run: '/api/run', unlock: '/api/unlock', scrub: '/api/scrub', merge: '/api/merge' };
+
+    document.addEventListener('click', async (event) => {
+      const button = event.target.closest('button[data-action]');
+      if (!button) return;
+
+      const action = button.dataset.action;
+      const url = endpoints[action];
+      if (!url) return;
+
+      const buttons = [...document.querySelectorAll('button[data-action]')];
+      for (const other of buttons) other.disabled = true;
+      say('Working…');
+
+      try {
+        const response = await fetch(url, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(action === 'run' ? { mode: button.dataset.mode } : {}),
+        });
+        const body = await response.json();
+
+        if (!response.ok) {
+          say(body.detail || body.error || `HTTP ${response.status}`, 'bad');
+        } else {
+          say(body.detail || 'Done.', 'ok');
+          if (action !== 'run') return void setTimeout(() => location.reload(), 900);
+          if (tail) tail.style.display = '';
+          document.dispatchEvent(new CustomEvent('sync:poke'));
+        }
+      } catch (error) {
+        say(`${error.message}`, 'bad');
+      } finally {
+        for (const other of buttons) other.disabled = false;
+      }
+    });
+
+    // The rail polls /api/status?tail=40 whenever this element exists; that
+    // response is broadcast as `sync:status` and is the only source here.
+    document.addEventListener('sync:status', (event) => {
+      const lines = event.detail?.tail;
+      if (!tail || !Array.isArray(lines)) return;
+      if (!event.detail.running && tail.style.display === 'none') return;
+      tail.style.display = '';
+      tail.textContent = lines.join('\n');
+      tail.scrollTop = tail.scrollHeight;
+    });
+  })();
+</script>

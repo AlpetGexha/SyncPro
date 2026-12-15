@@ -1,0 +1,118 @@
+---
+import Shell from '../layouts/Shell.astro';
+import { loadDrift } from '../lib/drift.js';
+import { buildCalendar, streaks, byMonth } from '../lib/activity.js';
+
+const drift = await loadDrift();
+const synced = drift.records.commitShas;
+const calendar = buildCalendar(drift.local.mine, synced);
+const streak = streaks(drift.local.mine);
+const months = byMonth(drift.local.mine, drift.local.prs, synced);
+
+/** Four buckets, so a 20-commit day does not flatten every other day to nothing. */
+const level = (count) => (count === 0 ? 0 : count < 3 ? 1 : count < 6 ? 2 : count < 11 ? 3 : 4);
+
+const busiestMonth = months.reduce((best, m) => (!best || m.commits > best.commits ? m : best), null);
+const peak = Math.max(1, ...months.map((m) => m.commits));
+const inWindow = calendar.columns.flat().reduce((sum, cell) => sum + cell.total, 0);
+---
+
+<Shell title="Activity" current="activity">
+  <h1>Activity</h1>
+  <p class="lede">
+    The graph as it <em>should</em> look, computed from the source repo rather than from GitHub. A
+    cell with an orange ring is a day whose commits are not mirrored yet — work GitHub has never
+    heard about.
+  </p>
+
+  <h2>Last 53 weeks · {inWindow.toLocaleString()} commits</h2>
+  <div class="panel cal">
+    <div class="cal-months">
+      {calendar.monthLabels.map((m) => <span class="cal-month" style={`left: ${m.week * 14}px`}>{m.label}</span>)}
+    </div>
+    <div class="cal-grid">
+      {
+        calendar.columns.map((column) => (
+          <div class="cal-col">
+            {column.map((cell) => (
+              <i
+                class="cal-cell"
+                data-level={level(cell.total)}
+                data-pending={cell.pending > 0 ? 'true' : undefined}
+                data-future={cell.future ? 'true' : undefined}
+                title={`${cell.date} — ${cell.total} commit${cell.total === 1 ? '' : 's'}${cell.pending ? `, ${cell.pending} not mirrored` : ''}`}
+              />
+            ))}
+          </div>
+        ))
+      }
+    </div>
+    <div class="cal-legend">
+      <span>less</span>
+      {[0, 1, 2, 3, 4].map((n) => <i class="cal-cell" data-level={n}></i>)}
+      <span>more</span>
+      <span style="margin-left: 1rem"><i class="cal-cell" data-level="2" data-pending="true"></i> not mirrored</span>
+    </div>
+  </div>
+
+  <h2>Rhythm</h2>
+  <div class="stats">
+    <div class="panel stat">
+      <span class="n">{streak.current}</span><span class="k">current streak</span>
+      <div class="sub">consecutive days, ending today</div>
+    </div>
+    <div class="panel stat">
+      <span class="n">{streak.longest}</span><span class="k">longest streak</span>
+      <div class="sub">days in a row, all time</div>
+    </div>
+    <div class="panel stat">
+      <span class="n">{streak.activeDays}</span><span class="k">active days</span>
+      <div class="sub">days with at least one commit</div>
+    </div>
+    <div class="panel stat">
+      <span class="n">{streak.busiest?.commits ?? 0}</span><span class="k">busiest day</span>
+      <div class="sub">{streak.busiest?.date ?? '—'}</div>
+    </div>
+    <div class="panel stat">
+      <span class="n">{busiestMonth?.commits ?? 0}</span><span class="k">busiest month</span>
+      <div class="sub">{busiestMonth?.month ?? '—'}</div>
+    </div>
+    <div class="panel stat">
+      <span class="n">{(drift.local.mine.length / Math.max(1, streak.activeDays)).toFixed(1)}</span>
+      <span class="k">commits per active day</span>
+      <div class="sub">{drift.local.mine.length.toLocaleString()} across {streak.activeDays} days</div>
+    </div>
+  </div>
+
+  <h2>By month</h2>
+  <div class="panel">
+    <table>
+      <thead>
+        <tr>
+          <th>Month</th>
+          <th class="num">Commits</th>
+          <th class="num">PRs</th>
+          <th class="num">Pending</th>
+          <th style="width: 40%"></th>
+        </tr>
+      </thead>
+      <tbody>
+        {
+          months.map((month) => (
+            <tr>
+              <td class="id">{month.month}</td>
+              <td class="num">{month.commits}</td>
+              <td class="num">{month.prs || ''}</td>
+              <td class="num" style={month.pending ? 'color: var(--warn)' : 'color: var(--ink-mute)'}>
+                {month.pending || '—'}
+              </td>
+              <td>
+                <div class="bar"><span style={`width: ${(month.commits / peak) * 100}%`}></span></div>
+              </td>
+            </tr>
+          ))
+        }
+      </tbody>
+    </table>
+  </div>
+</Shell>

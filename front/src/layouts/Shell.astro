@@ -1,0 +1,209 @@
+---
+import '../styles/app.css';
+import { loadConfig } from '../lib/config.js';
+import { loadDrift } from '../lib/drift.js';
+import { loadRuns } from '../lib/runs.js';
+import { syncStatus } from '../lib/status.js';
+
+const { title, current } = Astro.props;
+
+const config = loadConfig();
+const drift = await loadDrift();
+const runs = loadRuns();
+const status = syncStatus();
+
+const pending =
+  drift.pendingCommits.length + drift.pendingPrs.length + drift.missingThreads.length + drift.awaitingPrs.length;
+
+/**
+ * A tally is only shown where it counts the thing that view is a list of.
+ * Activity and Config are cross-sections, not inboxes, so they carry none.
+ */
+const nav = [
+  { href: '/', key: 'overview', label: 'Overview', tally: pending || null, unit: 'items not yet on GitHub' },
+  { href: '/pending', key: 'pending', label: 'Pending', tally: pending, unit: 'items the next run would push' },
+  { href: '/activity', key: 'activity', label: 'Activity', tally: null, unit: 'the contribution graph this tool fills' },
+  { href: '/runs', key: 'runs', label: 'Runs', tally: runs.length, unit: 'runs on record' },
+  { href: '/config', key: 'config', label: 'Config', tally: null, unit: 'source, target, identity and health' },
+];
+
+const stamp = (value) =>
+  value ? new Date(value).toISOString().replace('T', ' ').slice(0, 16) : '—';
+---
+
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="robots" content="noindex, nofollow" />
+    <title>{title} · SyncPro</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      rel="stylesheet"
+      href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600&display=swap"
+    />
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%234a4fa8'/%3E%3Crect x='3' y='9' width='3' height='4' fill='%2339d353'/%3E%3Crect x='7' y='6' width='3' height='7' fill='%2339d353'/%3E%3Crect x='11' y='3' width='3' height='10' fill='%2339d353'/%3E%3C/svg%3E"
+    />
+    <script is:inline>
+      const saved = localStorage.getItem('syncpro-theme');
+      const prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
+      document.documentElement.dataset.theme = saved || (prefersDark ? 'dark' : 'light');
+    </script>
+  </head>
+  <body>
+    <div class="shell">
+      <nav class="rail">
+        <a class="brand" href="/">
+          <div class="brand-mark">SyncPro</div>
+          <div class="brand-name">{config.target.owner}/{config.target.repo}</div>
+        </a>
+
+        <a class="agent" id="status-card" href="/runs" data-tone={status.tone} title={status.detail}>
+          <span class="agent-top">
+            <i class="agent-dot" aria-hidden="true"></i>
+            <span class="agent-head" id="status-head">{status.headline}</span>
+          </span>
+          <span class="agent-sub" id="status-sub">checking…</span>
+        </a>
+
+        <div class="rail-nav">
+          {
+            nav.map((item) => (
+              <a
+                class="rail-link"
+                href={item.href}
+                title={item.tally === null ? item.unit : `${item.tally} ${item.unit}`}
+                aria-current={current === item.key ? 'page' : undefined}
+              >
+                <span>{item.label}</span>
+                {item.tally !== null && <span class="tally">{item.tally}</span>}
+              </a>
+            ))
+          }
+        </div>
+
+        <div class="rail-foot">
+          <dl>
+            <dt>{drift.totals.myCommits}</dt>
+            <dd>my commits</dd>
+            <dt>{drift.totals.myPrs}</dt>
+            <dd>my PRs</dd>
+            <dt>{Math.round(drift.totals.coverage * 100)}%</dt>
+            <dd>mirrored</dd>
+          </dl>
+          <div style="margin-bottom: 0.75rem">last sync {stamp(drift.records.lastSync)}</div>
+          <button class="theme-toggle" type="button" id="theme-toggle">
+            <span id="theme-label">Dark</span>
+          </button>
+        </div>
+      </nav>
+
+      <main class="main">
+        <slot />
+      </main>
+    </div>
+
+    <script is:inline>
+      const themeLabel = document.getElementById('theme-label');
+      const showTarget = () => {
+        themeLabel.textContent = document.documentElement.dataset.theme === 'dark' ? 'Light' : 'Dark';
+      };
+      showTarget();
+      document.getElementById('theme-toggle')?.addEventListener('click', () => {
+        const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+        document.documentElement.dataset.theme = next;
+        localStorage.setItem('syncpro-theme', next);
+        showTarget();
+      });
+    </script>
+
+    <script is:inline>
+      /**
+       * The rail's status card, kept current without a reload.
+       *
+       * The server rendered one reading of it; a sync started from a button on
+       * this page then runs for tens of seconds while the page is static.
+       * Polling is 4s while a run is in flight and 20s when idle — a sync is
+       * short enough that a slow poll would miss it entirely.
+       *
+       * Every page listens for `sync:status`; the run panel uses it to know when
+       * a run has finished and the page is worth reloading.
+       */
+      (() => {
+        const card = document.getElementById('status-card');
+        const head = document.getElementById('status-head');
+        const sub = document.getElementById('status-sub');
+        if (!card) return;
+
+        const ago = (ms) => {
+          if (!Number.isFinite(ms)) return '';
+          const s = Math.round(ms / 1000);
+          if (s < 90) return `${s}s`;
+          const m = Math.round(s / 60);
+          if (m < 90) return `${m}m`;
+          const h = Math.floor(m / 60);
+          const r = m % 60;
+          if (h < 48) return r ? `${h}h ${r}m` : `${h}h`;
+          return `${Math.floor(h / 24)}d`;
+        };
+
+        let wasRunning = false;
+        let timer = null;
+
+        const paint = (status) => {
+          card.dataset.tone = status.tone;
+          card.title = status.detail;
+          head.textContent = status.headline;
+
+          if (status.running) {
+            sub.textContent = status.silentMs === null ? 'starting…' : `quiet ${ago(status.silentMs)}`;
+          } else if (status.lock?.stale) {
+            sub.textContent = `stale lock ${status.lock.pid}`;
+          } else if (status.lastSync) {
+            sub.textContent = `${ago(Date.now() - new Date(status.lastSync).getTime())} ago`;
+          } else {
+            sub.textContent = 'never run';
+          }
+
+          document.dispatchEvent(new CustomEvent('sync:status', { detail: status }));
+
+          // A run that just ended changed every number on the page.
+          if (wasRunning && !status.running) location.reload();
+          wasRunning = status.running;
+          schedule(status.running ? 4000 : 20000);
+        };
+
+        const wantsTail = document.getElementById('run-tail') !== null;
+
+        const poll = () =>
+          fetch(wantsTail ? '/api/status?tail=40' : '/api/status', { cache: 'no-store' })
+            .then((response) => (response.ok ? response.json() : Promise.reject(response.status)))
+            .then(paint)
+            .catch(() => {
+              card.dataset.tone = 'bad';
+              head.textContent = 'Console offline';
+              sub.textContent = 'cannot reach /api/status';
+              schedule(10000);
+            });
+
+        const schedule = (delay) => {
+          clearTimeout(timer);
+          if (!document.hidden) timer = setTimeout(poll, delay);
+        };
+
+        poll();
+        document.addEventListener('visibilitychange', () => {
+          clearTimeout(timer);
+          if (!document.hidden) poll();
+        });
+        // A button just started a run; do not make the rail wait out its idle
+        // interval before admitting it.
+        document.addEventListener('sync:poke', () => schedule(400));
+      })();
+    </script>
+  </body>
+</html>

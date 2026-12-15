@@ -1,0 +1,139 @@
+---
+import Shell from '../layouts/Shell.astro';
+import Actions from '../components/Actions.astro';
+import { loadDrift } from '../lib/drift.js';
+import { loadRuns, runHealth } from '../lib/runs.js';
+import { syncStatus } from '../lib/status.js';
+import { loadConfig } from '../lib/config.js';
+import { healthChecks } from '../lib/health.js';
+import { streaks } from '../lib/activity.js';
+
+const config = loadConfig();
+const drift = await loadDrift();
+const runs = loadRuns();
+const health = runHealth(runs);
+const status = syncStatus();
+const checks = healthChecks({ status, drift, runs, config });
+const streak = streaks(drift.local.mine);
+
+const pct = (value) => (value === null ? '—' : `${Math.round(value * 100)}%`);
+const pending = drift.pendingCommits.length + drift.pendingPrs.length;
+
+const stats = [
+  {
+    n: pending,
+    k: 'not mirrored',
+    sub: `${drift.pendingCommits.length} commits · ${drift.pendingPrs.length} PRs`,
+    tone: pending ? 'warn' : 'ok',
+  },
+  {
+    n: drift.missingThreads.length,
+    k: 'PRs stuck open',
+    sub: 'opened on GitHub, merge never landed',
+    tone: drift.missingThreads.length ? 'warn' : 'ok',
+  },
+  {
+    n: pct(health.successRate),
+    k: 'runs succeeded',
+    sub: `${health.failed} of ${health.total} failed`,
+    tone: health.successRate === null ? '' : health.successRate < 0.9 ? 'bad' : 'ok',
+  },
+  {
+    n: drift.totals.myCommits.toLocaleString(),
+    k: 'commits are mine',
+    sub: `${pct(drift.totals.share)} of ${drift.totals.repoCommits.toLocaleString()} in the repo`,
+  },
+  { n: streak.activeDays, k: 'days with a commit', sub: `longest streak ${streak.longest} days` },
+  {
+    n: health.medianDuration === null ? '—' : `${health.medianDuration}s`,
+    k: 'median run',
+    sub: `${health.syncedCommits.toLocaleString()} commits pushed all time`,
+  },
+];
+---
+
+<Shell title="Overview" current="overview">
+  <h1>SyncPro</h1>
+  <p class="lede">
+    Commit and pull request <em>metadata</em> from <code>{config.sourcePath}</code>, replayed at its
+    original dates into
+    <a href={config.targetUrl}>{config.target.owner}/{config.target.repo}</a> so the work shows on the
+    contribution graph. No source, no diffs — only what a commit says about itself.
+  </p>
+
+  <h2>Actions</h2>
+  <Actions />
+
+  <h2>State</h2>
+  <div class="stats">
+    {
+      stats.map((stat) => (
+        <div class="panel stat" data-tone={stat.tone}>
+          <span class="n">{stat.n}</span>
+          <span class="k">{stat.k}</span>
+          <div class="sub">{stat.sub}</div>
+        </div>
+      ))
+    }
+  </div>
+
+  <h2>What needs attention</h2>
+  <div class="panel">
+    {checks.length === 0 && <div class="all-clear">Nothing outstanding — the mirror is current.</div>}
+    {
+      checks.map((check) => (
+        <div class="check" data-level={check.level}>
+          <i class="check-mark" aria-hidden="true"></i>
+          <div class="check-body">
+            <div class="check-title">{check.title}</div>
+            <div class="check-detail">{check.detail}</div>
+          </div>
+          {check.action && (
+            <button
+              class="btn"
+              data-kind={check.action.kind === 'unlock' || check.action.kind === 'scrub' ? 'danger' : ''}
+              data-action={check.action.kind}
+              data-mode={check.action.mode}
+              type="button"
+            >
+              {check.action.label}
+            </button>
+          )}
+        </div>
+      ))
+    }
+  </div>
+
+  <h2>Last run</h2>
+  <div class="panel">
+    {
+      health.lastRun ? (
+        <dl class="kv">
+          <dt>Started</dt>
+          <dd>{health.lastRun.startedAt}</dd>
+          <dt>Result</dt>
+          <dd>
+            <span class="pill" data-tone={health.lastRun.status === 'ok' ? 'ok' : 'bad'}>
+              {health.lastRun.status}
+            </span>
+            {health.lastRun.duration != null && ` · ${health.lastRun.duration}s`}
+            {health.lastRun.mode === 'info' && ' · dry run'}
+          </dd>
+          <dt>Synced</dt>
+          <dd>
+            {health.lastRun.commits} commits · {health.lastRun.prs} PR records ·{' '}
+            {health.lastRun.githubPrs} GitHub PRs
+          </dd>
+          {health.lastRun.errors.length > 0 && (
+            <>
+              <dt>Error</dt>
+              <dd>{health.lastRun.errors[0]}</dd>
+            </>
+          )}
+        </dl>
+      ) : (
+        <div class="empty">No run recorded yet.</div>
+      )
+    }
+  </div>
+</Shell>

@@ -42,7 +42,7 @@
 - [ ] **Step 1: Delete `bitbucket.js`**
 
 ```bash
-rm /opt/lampp/htdocs/enginepro/.gemini/syncPro/src/bitbucket.js
+rm /opt/lampp/htdocs/enginepro/.claude/syncPro/src/bitbucket.js
 ```
 
 - [ ] **Step 2: Remove dead export from `filter.js`**
@@ -106,7 +106,7 @@ Replace `package.json` with:
 - [ ] **Step 5: Install deps**
 
 ```bash
-cd /opt/lampp/htdocs/enginepro/.gemini/syncPro && npm install
+cd /opt/lampp/htdocs/enginepro/.claude/syncPro && npm install
 ```
 
 Expected: `jest` appears under `node_modules/.bin/jest`.
@@ -211,7 +211,7 @@ test('throws when githubIdentity.name is missing', () => {
 - [ ] **Step 2: Run tests — expect FAIL**
 
 ```bash
-cd /opt/lampp/htdocs/enginepro/.gemini/syncPro && npx jest tests/config-validator.test.js
+cd /opt/lampp/htdocs/enginepro/.claude/syncPro && npx jest tests/config-validator.test.js
 ```
 
 Expected: `Cannot find module '../src/config-validator'`
@@ -923,7 +923,7 @@ module.exports = { sync };
 - [ ] **Step 2: Run the full test suite to confirm nothing broke**
 
 ```bash
-cd /opt/lampp/htdocs/enginepro/.gemini/syncPro && npx jest
+cd /opt/lampp/htdocs/enginepro/.claude/syncPro && npx jest
 ```
 
 Expected: all tests pass (config-validator, retry, filter).

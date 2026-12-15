@@ -1,0 +1,70 @@
+---
+import Shell from '../layouts/Shell.astro';
+import Actions from '../components/Actions.astro';
+import { loadRuns, runHealth } from '../lib/runs.js';
+
+const runs = loadRuns();
+const health = runHealth(runs);
+const pct = (value) => (value === null ? '—' : `${Math.round(value * 100)}%`);
+---
+
+<Shell title="Runs" current="runs">
+  <h1>Runs</h1>
+  <p class="lede">
+    Every <code>Starting sync</code> banner in <code>logs/</code>, one row each. A run marked
+    <em>failed (unlogged)</em> printed an error and then died before <code>sync.sh</code> could
+    record the failure — the transcript is the authority here, not the banner.
+  </p>
+
+  <Actions />
+
+  <h2>Reliability</h2>
+  <div class="stats">
+    <div class="panel stat" data-tone={health.successRate !== null && health.successRate < 0.9 ? 'bad' : 'ok'}>
+      <span class="n">{pct(health.successRate)}</span><span class="k">succeeded</span>
+      <div class="sub">{health.failed} of {health.total} runs failed</div>
+    </div>
+    <div class="panel stat">
+      <span class="n">{health.medianDuration === null ? '—' : `${health.medianDuration}s`}</span>
+      <span class="k">median duration</span>
+      <div class="sub">across finished runs</div>
+    </div>
+    <div class="panel stat">
+      <span class="n">{health.syncedCommits.toLocaleString()}</span><span class="k">commits pushed</span>
+      <div class="sub">summed over every run on record</div>
+    </div>
+    <div class="panel stat">
+      <span class="n">{health.syncedPrs}</span><span class="k">PR records written</span>
+      <div class="sub">summed over every run on record</div>
+    </div>
+  </div>
+
+  <h2>History · {runs.length} runs</h2>
+  <div class="panel">
+    {runs.length === 0 && <div class="empty">No logs yet — nothing has run.</div>}
+    {
+      runs.map((run) => (
+        <details class="run">
+          <summary>
+            <span class="mono">{run.startedAt.slice(0, 16)}</span>
+            <span class="pill" data-tone={run.status === 'ok' ? 'ok' : run.status === 'failed' ? 'bad' : 'warn'}>
+              {run.status === 'failed' && run.unlogged ? 'failed*' : run.status}
+            </span>
+            <span style="color: var(--ink-mute); overflow: hidden; text-overflow: ellipsis; white-space: nowrap">
+              {run.status !== 'ok'
+                ? run.errors[0] || 'no result line'
+                : run.pushed
+                  ? `${run.commits} commits · ${run.prs} PR records · ${run.githubPrs} GitHub PRs`
+                  : `scanned ${run.commits} commits · ${run.prs} PRs · nothing written · ${run.githubPrs} GitHub PRs`}
+            </span>
+            <span class="mono" style="color: var(--ink-mute); font-size: 0.72rem">
+              {run.mode === 'info' ? 'dry' : run.mode === 'records-skipped' ? 'prs-only' : ''}{' '}
+              {run.duration != null ? `${run.duration}s` : ''}
+            </span>
+          </summary>
+          <pre class="transcript">{run.lines.join('\n')}</pre>
+        </details>
+      ))
+    }
+  </div>
+</Shell>

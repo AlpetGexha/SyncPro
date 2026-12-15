@@ -10,11 +10,29 @@ const { RECORDS } = require('./constants');
 
 const TARGET_CLONE_DIR = path.join(__dirname, '..', 'target-repo');
 
+/**
+ * Authentication for every network git call, without the token ever touching
+ * disk or a command line.
+ *
+ * The remote URL used to carry the token (`https://<token>@github.com/...`),
+ * which git then wrote into target-repo/.git/config and echoed back in plain
+ * text on any fetch failure — which is how live tokens ended up in logs/.
+ *
+ * The empty helper first resets any system or global helper so nothing else
+ * answers. The second is expanded by the shell git spawns, so the process
+ * table shows the literal string `$GITHUB_TOKEN`, never its value.
+ */
+const CREDENTIAL_ARGS = [
+  '-c', 'credential.helper=',
+  '-c', 'credential.helper=!f() { echo username=x-access-token; echo "password=$GITHUB_TOKEN"; }; f',
+];
+
 function git(args, options = {}) {
-  const result = spawnSync('git', args, {
+  const result = spawnSync('git', [...CREDENTIAL_ARGS, ...args], {
     cwd: options.cwd || TARGET_CLONE_DIR,
     encoding: 'utf8',
-    env: { ...process.env, ...options.env },
+    // Fail fast on a bad token instead of blocking on an invisible prompt.
+    env: { ...process.env, GIT_TERMINAL_PROMPT: '0', ...options.env },
   });
   if (result.error) throw result.error;
   if (result.status !== 0) {
@@ -26,7 +44,7 @@ function git(args, options = {}) {
 function cloneOrUpdate(targetUrl) {
   if (fs.existsSync(path.join(TARGET_CLONE_DIR, '.git'))) {
     console.log('Updating target repo...');
-    // Re-apply the current token in case it was rotated since the initial clone
+    // Rewrites any tokenised URL an older version of this tool left behind.
     git(['remote', 'set-url', 'origin', targetUrl]);
     // Ensure we are on main and up to date
     const branches = spawnSync('git', ['branch', '-r'], { cwd: TARGET_CLONE_DIR, encoding: 'utf8' });
@@ -37,11 +55,12 @@ function cloneOrUpdate(targetUrl) {
     }
   } else {
     console.log('Cloning target repo...');
-    const result = spawnSync('git', ['clone', '--branch', 'main', targetUrl, TARGET_CLONE_DIR], { encoding: 'utf8' });
+    const cloneEnv = { encoding: 'utf8', env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } };
+    const result = spawnSync('git', [...CREDENTIAL_ARGS, 'clone', '--branch', 'main', targetUrl, TARGET_CLONE_DIR], cloneEnv);
     if (result.error) throw result.error;
     if (result.status !== 0) {
       // main may not exist yet — clone default branch
-      const fallback = spawnSync('git', ['clone', targetUrl, TARGET_CLONE_DIR], { encoding: 'utf8' });
+      const fallback = spawnSync('git', [...CREDENTIAL_ARGS, 'clone', targetUrl, TARGET_CLONE_DIR], cloneEnv);
       if (fallback.error) throw fallback.error;
       if (fallback.status !== 0) throw new Error(`git clone failed:\n${fallback.stderr}`);
     }
@@ -138,6 +157,23 @@ function syncCommitRecords(newCommits, newPRs, ghName, ghEmail) {
   git(['push', '--force-with-lease', 'origin', 'HEAD:main']);
 }
 
+/**
+ * Bring target-repo/ up to what GitHub now holds.
+ *
+ * The PR step writes pr-threads/<n>.md files and sync/pr-<n> branches on GitHub
+ * only, so they stay invisible here until the next run fetches. The console
+ * reads this clone, so without this every PR just merged looks stuck. A failure
+ * here is only a warning: the run's work has already reached GitHub.
+ */
+function refreshMirror() {
+  try {
+    git(['fetch', 'origin']);
+    git(['reset', '--hard', 'origin/main']);
+  } catch (err) {
+    console.warn(`  ! Could not refresh target-repo after the PR step: ${err.message.split('\n')[0]}`);
+  }
+}
+
 async function syncPrRecords(octokit, config, myPRs) {
   console.log('\nCreating GitHub Pull Requests...');
   return syncPRsToGithub(octokit, config, myPRs);
@@ -166,7 +202,7 @@ async function sync(config, options = {}) {
     console.log('  Saved to config.json — will not fetch again.\n');
   }
 
-  cloneOrUpdate(`https://${token}@github.com/${target.owner}/${target.repo}.git`);
+  cloneOrUpdate(`https://github.com/${target.owner}/${target.repo}.git`);
 
   const authorLabel = Array.isArray(filter.commitAuthorName)
     ? filter.commitAuthorName.join('", "')
@@ -202,6 +238,7 @@ async function sync(config, options = {}) {
     console.log('\nSkipping GitHub PR creation (--without-pr).');
   } else {
     ghPRsCreated = await syncPrRecords(octokit, config, myPRs);
+    refreshMirror();
   }
 
   console.log(`\nDone. Synced ${newCommits.length} commit(s), ${newPRs.length} PR record(s), ${ghPRsCreated} GitHub PR(s) created.`);

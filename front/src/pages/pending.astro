@@ -1,0 +1,117 @@
+---
+import Shell from '../layouts/Shell.astro';
+import Actions from '../components/Actions.astro';
+import { loadDrift } from '../lib/drift.js';
+
+const drift = await loadDrift();
+const short = (text, n = 88) => (text.length > n ? `${text.slice(0, n)}…` : text);
+const line = (message) => short(String(message).split('\n')[0]);
+---
+
+<Shell title="Pending" current="pending">
+  <h1>Pending</h1>
+  <p class="lede">
+    Exactly what the next full run would push, read from the source repo and diffed against the
+    records already in the mirror. If this page is empty, running the sync changes nothing.
+  </p>
+
+  <Actions />
+
+  <h2>Commits not mirrored · {drift.pendingCommits.length}</h2>
+  <div class="panel">
+    {drift.pendingCommits.length === 0 && <div class="empty">Every commit of yours is already mirrored.</div>}
+    {
+      drift.pendingCommits.length > 0 && (
+        <table>
+          <thead>
+            <tr>
+              <th>Date</th>
+              <th>SHA</th>
+              <th>Author</th>
+              <th>Message</th>
+            </tr>
+          </thead>
+          <tbody>
+            {drift.pendingCommits.map((commit) => (
+              <tr>
+                <td class="id">{commit.date.slice(0, 10)}</td>
+                <td class="id">{commit.sha.slice(0, 8)}</td>
+                <td class="id">{commit.authorName}</td>
+                <td class="wrap">{line(commit.message)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )
+    }
+  </div>
+
+  <h2>PRs not mirrored · {drift.pendingPrs.length}</h2>
+  <div class="panel">
+    {drift.pendingPrs.length === 0 && <div class="empty">Every pull request of yours has a record.</div>}
+    {
+      drift.pendingPrs.length > 0 && (
+        <table>
+          <thead>
+            <tr>
+              <th>Date</th>
+              <th class="num">PR</th>
+              <th>Title</th>
+            </tr>
+          </thead>
+          <tbody>
+            {drift.pendingPrs.map((pr) => (
+              <tr>
+                <td class="id">{pr.date.slice(0, 10)}</td>
+                <td class="num">#{pr.number}</td>
+                <td class="wrap">{line(pr.title)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )
+    }
+  </div>
+
+  <h2>PR records with no pull request yet · {drift.awaitingPrs.length}</h2>
+  <p class="lede">
+    Recorded in the mirror, but no <code>sync/pr-&lt;n&gt;</code> branch exists on GitHub — written by a
+    <em>Records only</em> run, or before the PR step reached them. <em>PRs only</em> opens them.
+  </p>
+  <div class="panel">
+    {drift.awaitingPrs.length === 0 && <div class="empty">Every PR record has a pull request.</div>}
+    {
+      drift.awaitingPrs.length > 0 && (
+        <div style="padding: 1rem; font-family: var(--mono); font-size: 0.85rem; line-height: 2">
+          {drift.awaitingPrs.map((n) => (
+            <span class="pill" data-tone="warn" style="margin-right: 0.35rem">
+              #{n}
+            </span>
+          ))}
+        </div>
+      )
+    }
+  </div>
+
+  <h2>Pull requests opened but never merged · {drift.missingThreads.length}</h2>
+  <p class="lede">
+    These have a <code>sync/pr-&lt;n&gt;</code> branch and an open pull request on GitHub whose merge
+    failed, so <code>pr-threads/&lt;n&gt;.md</code> never reached main. Re-running the sync will not
+    touch them — <code>fetchExistingPRBranches</code> skips anything that already has a branch — so
+    they have to be merged. That is what <em>Merge stuck PRs</em> on the Overview does.
+  </p>
+  <div class="panel">
+    {drift.missingThreads.length === 0 && <div class="empty">Every pull request merged cleanly.</div>}
+    {
+      drift.missingThreads.length > 0 && (
+        <div style="padding: 1rem; font-family: var(--mono); font-size: 0.85rem; line-height: 2">
+          {drift.missingThreads.map((n) => (
+            <span class="pill" data-tone="warn" style="margin-right: 0.35rem">
+              #{n}
+            </span>
+          ))}
+        </div>
+      )
+    }
+  </div>
+</Shell>

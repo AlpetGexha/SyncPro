@@ -1,0 +1,104 @@
+---
+import Shell from '../layouts/Shell.astro';
+import { loadConfig, envPresence } from '../lib/config.js';
+import { loadDrift } from '../lib/drift.js';
+import { cronInstalled } from '../lib/health.js';
+import { ROOT, SYNC_SCRIPT, TARGET_DIR } from '../lib/paths.js';
+
+const config = loadConfig();
+const env = envPresence();
+const drift = await loadDrift();
+const cron = cronInstalled();
+
+/**
+ * Authors the filter does not claim, biggest first.
+ *
+ * This is the one setting that silently loses work: `commitAuthorName` matches
+ * as a case-insensitive substring, so a machine that commits as a slightly
+ * different name drops off the graph with no error anywhere.
+ */
+const unmatched = drift.local.authors.filter((author) => !author.matched).slice(0, 15);
+const matched = drift.local.authors.filter((author) => author.matched);
+---
+
+<Shell title="Config" current="config">
+  <h1>Config</h1>
+  <p class="lede">
+    What this instance is wired to, read from <code>{ROOT}</code>. Secrets are reported as present or
+    absent and never rendered — this console answers on the LAN.
+  </p>
+
+  <h2>Wiring</h2>
+  <div class="panel">
+    <dl class="kv">
+      <dt>Source repo</dt><dd>{config.sourcePath}</dd>
+      <dt>Source HEAD</dt><dd>{drift.local.head?.slice(0, 12) ?? '—'}</dd>
+      <dt>Bitbucket</dt>
+      <dd>{config.bitbucket ? `${config.bitbucket.workspace}/${config.bitbucket.repo}` : '—'}</dd>
+      <dt>Target repo</dt>
+      <dd><a href={config.targetUrl}>{config.target.owner}/{config.target.repo}</a></dd>
+      <dt>Local mirror clone</dt><dd>{drift.records.cloned ? TARGET_DIR : 'not cloned yet'}</dd>
+      <dt>Commit identity</dt>
+      <dd>{config.identity.name} &lt;{config.identity.email || 'resolved from the API on first run'}&gt;</dd>
+      <dt>Author filter</dt><dd>{config.authors.join(', ')}</dd>
+      <dt>Runner</dt><dd>{SYNC_SCRIPT}</dd>
+      <dt>Scheduled</dt>
+      <dd>
+        <span class="pill" data-tone={cron ? 'ok' : 'warn'}>{cron ? 'cron installed' : 'manual only'}</span>
+      </dd>
+    </dl>
+  </div>
+
+  <h2>Credentials</h2>
+  <div class="panel">
+    <dl class="kv">
+      {
+        Object.entries(env).map(([key, present]) => (
+          <>
+            <dt>{key}</dt>
+            <dd>
+              <span class="pill" data-tone={present ? 'ok' : key === 'GITHUB_TOKEN' ? 'bad' : ''}>
+                {present ? 'set' : 'not set'}
+              </span>
+            </dd>
+          </>
+        ))
+      }
+    </dl>
+  </div>
+
+  <h2>Authors in the source repo</h2>
+  <p class="lede">
+    <code>commitAuthorName</code> matches as a case-insensitive substring. Anyone below the line is
+    invisible to the sync — if one of those names is also you, add it to the filter and the missing
+    commits appear on the next run.
+  </p>
+  <div class="panel">
+    <table>
+      <thead>
+        <tr>
+          <th>Author</th>
+          <th>Email</th>
+          <th class="num">Commits</th>
+          <th></th>
+        </tr>
+      </thead>
+      <tbody>
+        {
+          [...matched, ...unmatched].map((author) => (
+            <tr>
+              <td>{author.name}</td>
+              <td class="id wrap">{author.emails[0]}{author.emails.length > 1 ? ` +${author.emails.length - 1}` : ''}</td>
+              <td class="num">{author.commits}</td>
+              <td>
+                <span class="pill" data-tone={author.matched ? 'ok' : ''}>
+                  {author.matched ? 'synced' : 'ignored'}
+                </span>
+              </td>
+            </tr>
+          ))
+        }
+      </tbody>
+    </table>
+  </div>
+</Shell>

@@ -1,25 +1,34 @@
-# SyncPro cron job examples
-# Install with: crontab -e
+# SyncPro cron template
 #
-# Logs are written to logs/sync-YYYY-MM-DD.log
+# Install:
+#   1. Replace /path/to/syncPro with this folder's absolute path
+#      (e.g. /opt/lampp/htdocs/enginepro/.claude/syncPro). A wrong path fails
+#      silently: cron just logs "not found" and nothing ever syncs.
+#   2. crontab -e, paste the lines below, save.
+#   3. Check it: crontab -l, then run the same command once by hand and look
+#      at logs/sync-YYYY-MM-DD.log.
 #
-# Failure reporting: a successful run prints nothing, so cron stays quiet. A
-# failed run writes a summary and the last 25 log lines to stderr, which cron
-# mails to MAILTO. Set it, or a broken sync is invisible until someone opens
-# the console.
-MAILTO=you@example.com
+# Logs: logs/sync-YYYY-MM-DD.log. A successful run prints nothing, so cron stays
+# quiet; a failed one writes a redacted summary to stderr, which cron mails to
+# MAILTO (needs a working mail transport on this machine).
+# MAILTO=you@example.com
+
+# Recommended: one full sync, weekdays at 18:00.
+0 18 * * 1-5 /path/to/syncPro/sync.sh
+
+# Optional alternatives — enable at most one schedule that writes. Runs that
+# overlap are refused by the lock (exit 0), and each run opens at most 100
+# GitHub PRs to stay under GitHub's rate limits, so a large backlog drains
+# over several runs.
 #
-# Stale locks clean themselves up: a lock whose process is gone is reclaimed by
-# the next run, so a crash no longer wedges the schedule permanently.
-
-# Run every day at 02:00
-0 2 * * * /opt/lampp/htdocs/enginepro/.claude/syncPro/sync.sh
-
-# Run every 6 hours
-0 */6 * * * /opt/lampp/htdocs/enginepro/.claude/syncPro/sync.sh
-
-# Run every hour (without creating commits — PRs only)
-0 * * * * /opt/lampp/htdocs/enginepro/.claude/syncPro/sync.sh --without-commit
-
-# Dry-run every 30 minutes (info mode — no writes, just log what would sync)
-*/30 * * * * /opt/lampp/htdocs/enginepro/.claude/syncPro/sync.sh -i
+# Every day at 02:00:
+# 0 2 * * * /path/to/syncPro/sync.sh
+#
+# Every 6 hours:
+# 0 */6 * * * /path/to/syncPro/sync.sh
+#
+# Hourly, PRs only (no new records) — drains a PR backlog faster:
+# 15 * * * * /path/to/syncPro/sync.sh --without-commit
+#
+# Dry run every 30 minutes (writes nothing, only logs what would sync):
+# */30 * * * * /path/to/syncPro/sync.sh -i

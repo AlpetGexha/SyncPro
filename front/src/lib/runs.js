@@ -9,6 +9,21 @@ const DONE_OLD = /^Done\. Synced (\d+) commit\(s\) and (\d+) PR\(s\)\.$/;
 const INFO = /^Info mode/;
 const SKIPPED = /^Skipping commit\/push step/;
 const FAILURE = /^(Sync failed|Error|fatal:|remote: |\s*!\s)/;
+const REFUSED = /^Another sync (is already running|keeps taking the lock)/;
+const SIGNALLED = /^Interrupted by SIG[A-Z]+\.$/;
+
+/** As long as status.js waits before calling a silent run stalled. */
+const SILENT_MS = 10 * 60 * 1000;
+
+/**
+ * No end line ever comes from a run killed outright — SIGKILL, the OOM killer,
+ * a reboot — so it would read "unfinished" forever and never count as failed.
+ */
+function markInterrupted(run, why) {
+  run.status = 'failed';
+  run.interrupted = true;
+  run.note = `Interrupted: ${why}`;
+}
 
 /**
  * Tokens have been written into these logs in the clear — a failing `git fetch`
@@ -89,12 +104,18 @@ function parseFile(file, name) {
       current.githubPrs = done[3] ? Number(done[3]) : 0;
     }
     if (FAILURE.test(line)) current.errors.push(redact(line).trim());
+    if (REFUSED.test(line)) {
+      current.refused = true;
+      current.note = line.trim();
+    }
+    if (SIGNALLED.test(line)) current.note = line.trim();
     if (/gh[pousr]_[A-Za-z0-9]{20,}|github_pat_/.test(line)) current.leakedToken = true;
 
     const end = line.match(END);
     if (end) {
       current.endedAt = end[1];
-      current.status = end[2].startsWith('completed') ? 'ok' : 'failed';
+      // A refusal exits 0, so it "completes" — having done nothing at all.
+      current.status = end[2].startsWith('completed') ? (current.refused ? 'skipped' : 'ok') : 'failed';
       current.exit = end[3] ? Number(end[3]) : 0;
       current.duration = (new Date(end[1]) - new Date(current.startedAt)) / 1000;
       close();
@@ -128,28 +149,48 @@ export function loadRuns(dir = LOGS_DIR) {
   if (!exists(dir)) return [];
 
   const key = `${dir}|${signature(dir)}`;
-  if (cache.key === key && cache.value) return cache.value;
+  if (cache.key !== key || !cache.value) {
+    cache = { key, value: parseAll(dir) };
+  }
 
-  const value = fs
+  // Outside the cache: only time passes here, and the key does not see time.
+  const newest = cache.value[0];
+  if (newest?.status === 'unfinished' && !newest.errors.length) {
+    const silent = Date.now() - fs.statSync(path.join(dir, newest.log)).mtimeMs;
+    if (silent > SILENT_MS) markInterrupted(newest, 'no end line, and its log has been silent for over 10 minutes.');
+  }
+  return cache.value;
+}
+
+function parseAll(dir) {
+  const runs = fs
     .readdirSync(dir)
     .filter((f) => f.endsWith('.log'))
     .sort()
     .flatMap((name) => parseFile(path.join(dir, name), name))
     .sort((a, b) => new Date(b.startedAt) - new Date(a.startedAt));
 
-  cache = { key, value };
-  return value;
+  // Any run but the newest has a later one after it, possibly in the next
+  // day's log, so it is certainly not still going.
+  for (const run of runs.slice(1)) {
+    if (run.status === 'unfinished' && !run.errors.length) {
+      markInterrupted(run, 'it never finished, and a later run has started since.');
+    }
+  }
+  return runs;
 }
 
 /** Headline reliability numbers over the recorded history. */
 export function runHealth(runs) {
-  const finished = runs.filter((run) => run.status !== 'unfinished');
+  const skipped = runs.filter((run) => run.status === 'skipped').length;
+  const finished = runs.filter((run) => run.status !== 'unfinished' && run.status !== 'skipped');
   const failed = finished.filter((run) => run.status === 'failed');
   const durations = finished.map((run) => run.duration).filter(Number.isFinite).sort((a, b) => a - b);
   return {
     total: runs.length,
     failed: failed.length,
-    unfinished: runs.length - finished.length,
+    skipped,
+    unfinished: runs.length - finished.length - skipped,
     successRate: finished.length ? (finished.length - failed.length) / finished.length : null,
     medianDuration: durations.length ? durations[Math.floor(durations.length / 2)] : null,
     lastFailure: failed[0] ?? null,

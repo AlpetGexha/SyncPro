@@ -19,7 +19,22 @@ cd "${SCRIPT_DIR}"
 # banner below ever gets written — which is why 23 failed runs in logs/ look
 # merely unterminated. `|| EXIT_CODE=$?` keeps the failure and the record.
 EXIT_CODE=0
+
+# A kill aimed at the whole run (Ctrl-C, `kill -- -PGID`, a closed terminal)
+# used to take this script down with node, before either banner below — a
+# failed run that left no record and mailed nothing. With a trap set, bash
+# waits for node to exit and then carries on to report it. A non-empty handler
+# matters: an empty one would make node ignore the signal too.
+SIGNAL=""
+for sig in TERM INT HUP; do
+  trap "SIGNAL=SIG${sig}" "${sig}"
+done
+
 node index.js "$@" >> "${LOG_FILE}" 2>&1 || EXIT_CODE=$?
+
+if [ -n "${SIGNAL}" ]; then
+  echo "Interrupted by ${SIGNAL}." >> "${LOG_FILE}"
+fi
 
 if [ ${EXIT_CODE} -eq 0 ]; then
   echo "[$(date '+%Y-%m-%d %H:%M:%S')] Sync completed successfully" >> "${LOG_FILE}"

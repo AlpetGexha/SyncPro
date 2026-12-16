@@ -118,3 +118,48 @@ Interrupted by SIGTERM.
   assert.equal(run.status, 'failed');
   assert.equal(run.note, 'Interrupted by SIGTERM.');
 });
+
+/**
+ * A run the lock refuses writes its banner into the log of the run still going,
+ * in the middle of that run's transcript. The live run was read as interrupted
+ * and failed, and its own end line was taken by the refused run or dropped.
+ */
+test('a run refused mid-way through another does not interrupt it', () => {
+  const dir = logsWith({
+    'sync-2026-12-15.log': `[2026-12-15 18:00:00] Starting sync
+Creating GitHub Pull Requests...
+[2026-12-15 18:02:00] Starting sync
+Another sync is already running (PID 4242).
+[2026-12-15 18:02:00] Sync completed successfully
+Done. Synced 3 commit(s), 1 PR record(s), 1 GitHub PR(s) created.
+[2026-12-15 18:05:00] Sync completed successfully
+`,
+  });
+  const runs = loadRuns(dir);
+  const live = runs.find((run) => run.startedAt === '2026-12-15 18:00:00');
+  const refused = runs.find((run) => run.startedAt === '2026-12-15 18:02:00');
+
+  assert.equal(live.status, 'ok');
+  assert.equal(live.interrupted, undefined);
+  assert.equal(live.endedAt, '2026-12-15 18:05:00');
+  assert.equal(live.commits, 3);
+  assert.equal(refused.status, 'skipped');
+
+  const health = runHealth(runs);
+  assert.equal(health.failed, 0);
+  assert.equal(health.successRate, 1);
+});
+
+test('a run refused in the next day\'s log does not interrupt the run still going', () => {
+  const dir = logsWith({
+    'sync-2026-12-15.log': `[2026-12-15 23:58:00] Starting sync
+Creating GitHub Pull Requests...
+`,
+    'sync-2026-12-16.log': `[2026-12-16 00:00:01] Starting sync
+Another sync is already running (PID 4242).
+[2026-12-16 00:00:01] Sync completed successfully
+`,
+  });
+  const live = loadRuns(dir).find((run) => run.startedAt === '2026-12-15 23:58:00');
+  assert.equal(live.status, 'unfinished');
+});

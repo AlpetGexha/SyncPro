@@ -48,11 +48,11 @@ const pct = (value) => (value === null ? '—' : `${Math.round(value * 100)}%`);
           <summary>
             <span class="mono">{run.startedAt.slice(0, 16)}</span>
             <span class="pill" data-tone={run.status === 'ok' ? 'ok' : run.status === 'failed' ? 'bad' : 'warn'}>
-              {run.status === 'failed' && run.unlogged ? 'failed*' : run.status}
+              {run.interrupted ? 'interrupted' : run.status === 'failed' && run.unlogged ? 'failed*' : run.status}
             </span>
             <span style="color: var(--ink-mute); overflow: hidden; text-overflow: ellipsis; white-space: nowrap">
               {run.status !== 'ok'
-                ? run.errors[0] || 'no result line'
+                ? run.errors[0] || run.note || 'no result line'
                 : run.pushed
                   ? `${run.commits} commits · ${run.prs} PR records · ${run.githubPrs} GitHub PRs`
                   : `scanned ${run.commits} commits · ${run.prs} PRs · nothing written · ${run.githubPrs} GitHub PRs`}

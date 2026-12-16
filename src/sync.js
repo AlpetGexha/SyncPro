@@ -233,15 +233,21 @@ async function sync(config, options = {}) {
     console.log('No new git records to commit.');
   }
 
-  let ghPRsCreated = 0;
+  let ghPRs = { created: 0, failed: [] };
   if (withoutPr) {
     console.log('\nSkipping GitHub PR creation (--without-pr).');
   } else {
-    ghPRsCreated = await syncPrRecords(octokit, config, myPRs);
+    ghPRs = await syncPrRecords(octokit, config, myPRs);
     refreshMirror();
   }
 
-  console.log(`\nDone. Synced ${newCommits.length} commit(s), ${newPRs.length} PR record(s), ${ghPRsCreated} GitHub PR(s) created.`);
+  console.log(`\nDone. Synced ${newCommits.length} commit(s), ${newPRs.length} PR record(s), ${ghPRs.created} GitHub PR(s) created.`);
+
+  // Exit non-zero so sync.sh logs a failure and cron mails it; the PRs that
+  // did go through are already on GitHub.
+  if (ghPRs.failed.length) {
+    throw new Error(`${ghPRs.failed.length} GitHub PR(s) failed: #${ghPRs.failed.join(', #')}`);
+  }
 }
 
 module.exports = { sync };

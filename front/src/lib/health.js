@@ -112,7 +112,7 @@ export function healthChecks({ status, drift, runs, config }) {
       id: 'last-failed',
       level: 'bad',
       title: 'The most recent run failed',
-      detail: failed[0].errors[0] || 'It ended without completing.',
+      detail: failed[0].errors[0] || failed[0].note || 'It ended without completing.',
       action: { kind: 'run', mode: 'info', label: 'Dry run' },
     });
   }

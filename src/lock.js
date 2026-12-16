@@ -16,16 +16,21 @@ function isRunning(pid) {
   }
 }
 
+const TOOL_DIR = path.join(__dirname, '..');
+
 /**
  * Is that PID a sync run, not merely a live process? After a reboot the PID in
  * a stale lock can belong to any daemon, and honouring it would wedge every run
- * exactly as before. Where /proc cannot say, any live process counts.
+ * exactly as before. `node index.js` alone is not enough — countless apps start
+ * that way — so its working directory must be this tool too, the same rule the
+ * console applies. Where /proc cannot say, any live process counts.
  */
 function isSyncProcess(pid) {
   if (pid === process.pid || !isRunning(pid)) return false;
   try {
     const argv = fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0');
-    return argv.some(arg => path.basename(arg) === 'index.js');
+    if (!argv.some(arg => path.basename(arg) === 'index.js')) return false;
+    return fs.realpathSync(`/proc/${pid}/cwd`) === fs.realpathSync(TOOL_DIR);
   } catch {
     return isRunning(pid);
   }

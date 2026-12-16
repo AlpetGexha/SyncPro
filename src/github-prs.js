@@ -36,6 +36,25 @@ async function createGithubPR(octokit, owner, repo, pr, mainSha) {
 
   await withRetry(() => octokit.rest.git.createRef({ owner, repo, ref: branchRef, sha: mainSha }));
 
+  let ghPR = null;
+  try {
+    ghPR = await openPullRequest(octokit, owner, repo, pr, branchName);
+  } catch (err) {
+    // A branch with no pull request is skipped by every later run, so that PR
+    // would never be opened. Remove it, and the next run starts it cleanly.
+    await withRetry(() => octokit.rest.git.deleteRef({ owner, repo, ref: `heads/${branchName}` })).catch(deleteErr => {
+      console.error(`  ! Could not remove ${branchName}; delete it on GitHub or PR #${pr.number} is never opened: ${deleteErr.message}`);
+    });
+    throw err;
+  }
+
+  // From here on the pull request exists: a failure leaves it open, with its
+  // branch, for the console's "Merge stuck PRs" to finish.
+  await settlePullRequest(octokit, owner, repo, pr, ghPR.number);
+}
+
+/** Commit the thread file to the branch and open the pull request. */
+async function openPullRequest(octokit, owner, repo, pr, branchName) {
   const fileBody = [`# ${pr.title}`, '', pr.description || ''].join('\n').trim();
 
   await withRetry(() => octokit.rest.repos.createOrUpdateFileContents({
@@ -61,7 +80,11 @@ async function createGithubPR(octokit, owner, repo, pr, mainSha) {
     head: branchName,
     base: 'main',
   }));
+  return ghPR;
+}
 
+/** Merge it, or close it, as the original was. */
+async function settlePullRequest(octokit, owner, repo, pr, pullNumber) {
   if (pr.status === PR_STATUS.MERGED) {
     // "Base branch was modified" is GitHub still reconciling the merge that
     // landed a moment ago, not a real conflict — its own message asks you to try
@@ -71,7 +94,7 @@ async function createGithubPR(octokit, owner, repo, pr, mainSha) {
       () => octokit.rest.pulls.merge({
         owner,
         repo,
-        pull_number: ghPR.number,
+        pull_number: pullNumber,
         merge_method: MERGE_METHOD,
       }),
       { retryOn: [405, 409] }
@@ -80,7 +103,7 @@ async function createGithubPR(octokit, owner, repo, pr, mainSha) {
     await withRetry(() => octokit.rest.pulls.update({
       owner,
       repo,
-      pull_number: ghPR.number,
+      pull_number: pullNumber,
       state: PR_STATUS.CLOSED,
     }));
   }
@@ -88,8 +111,10 @@ async function createGithubPR(octokit, owner, repo, pr, mainSha) {
 
 /**
  * Capped and paced to stay under GitHub's secondary rate limits (see
- * PR_BATCH): a PR cut off mid-way leaves a branch with no pull request, which
- * later runs skip, so it is never safe to run into the limit.
+ * PR_BATCH). A PR that fails is reported in `failed`, and the caller fails the
+ * run, so the failure reaches cron instead of vanishing into the log.
+ *
+ * @returns {Promise<{created: number, failed: number[]}>}
  */
 async function syncPRsToGithub(
   octokit,
@@ -109,6 +134,7 @@ async function syncPRsToGithub(
   }
 
   let created = 0;
+  const failed = [];
   for (const [i, pr] of batch.entries()) {
     if (i > 0 && pauseMs > 0) await new Promise(r => setTimeout(r, pauseMs));
     // Outside the per-PR catch: when main cannot be read no PR can be created,
@@ -120,11 +146,12 @@ async function syncPRsToGithub(
       const statusLabel = pr.status === PR_STATUS.MERGED ? 'merged' : 'closed';
       console.log(`  + GitHub PR #${pr.number} [${statusLabel}]: ${pr.title.slice(0, 70)}`);
     } catch (err) {
+      failed.push(pr.number);
       console.error(`  ! Failed PR #${pr.number}: ${err.message}`);
     }
   }
 
-  return created;
+  return { created, failed };
 }
 
 module.exports = { syncPRsToGithub };

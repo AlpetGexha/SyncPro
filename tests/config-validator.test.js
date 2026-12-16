@@ -35,3 +35,18 @@ test('throws when githubIdentity.name is missing', () => {
   const cfg = { ...validConfig, githubIdentity: { email: '' } };
   expect(() => validateConfig(cfg)).toThrow('githubIdentity.name');
 });
+
+/**
+ * The filter matches as a substring, and every string contains "" — so one
+ * blank entry claimed every commit in the source repo, teammates' included,
+ * and the sync would publish them all under this identity.
+ */
+test.each([
+  ['a blank entry in the list', ['Alice', '']],
+  ['a whitespace-only entry', ['Alice', '   ']],
+  ['a blank single name', '  '],
+  ['a non-string entry', ['Alice', null]],
+])('throws on %s in filter.commitAuthorName', (_label, commitAuthorName) => {
+  const cfg = { ...validConfig, filter: { commitAuthorName } };
+  expect(() => validateConfig(cfg)).toThrow('filter.commitAuthorName');
+});

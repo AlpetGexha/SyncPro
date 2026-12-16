@@ -15,8 +15,8 @@ const { acquireLock, releaseLock, isRunning, removeStaleLock } = require('../src
 const childEnv = { ...process.env, SYNCPRO_LOCK_FILE: LOCK_FILE };
 const readLock = () => fs.readFileSync(LOCK_FILE, 'utf8').trim();
 
-/** A live process that looks like a sync run: `node …/index.js`. */
-const startFakeSync = () => spawn(process.execPath, [FAKE_SYNC], { stdio: 'ignore' });
+/** A live process that looks like a sync run: `node …/index.js`, run from this tool. */
+const startFakeSync = () => spawn(process.execPath, [FAKE_SYNC], { cwd: path.join(__dirname, '..'), stdio: 'ignore' });
 
 afterEach(() => {
   try { fs.unlinkSync(LOCK_FILE); } catch {}
@@ -69,6 +69,26 @@ test('a lock whose PID now belongs to an unrelated process is reclaimed', () => 
     expect(readLock()).toBe(String(process.pid));
   } finally {
     stranger.kill();
+  }
+});
+
+/**
+ * After a reboot the lock's PID can belong to any app started as
+ * `node index.js` — a very common shape. Honouring it refused every run, and a
+ * refusal exits 0, so cron stayed silent for as long as that app lived.
+ */
+test('a lock held by some other app\'s `node index.js` is reclaimed', () => {
+  const elsewhere = fs.mkdtempSync(path.join(os.tmpdir(), 'syncpro-otherapp-'));
+  fs.writeFileSync(path.join(elsewhere, 'index.js'), 'setInterval(() => {}, 1000);');
+  const stranger = spawn(process.execPath, ['index.js'], { cwd: elsewhere, stdio: 'ignore' });
+  try {
+    execFileSync('sleep', ['0.2']);
+    fs.writeFileSync(LOCK_FILE, String(stranger.pid));
+    expect(() => acquireLock()).not.toThrow();
+    expect(readLock()).toBe(String(process.pid));
+  } finally {
+    stranger.kill();
+    fs.rmSync(elsewhere, { recursive: true, force: true });
   }
 });
 

@@ -113,8 +113,8 @@ const stats = [
           <dd>{health.lastRun.startedAt}</dd>
           <dt>Result</dt>
           <dd>
-            <span class="pill" data-tone={health.lastRun.status === 'ok' ? 'ok' : 'bad'}>
-              {health.lastRun.status}
+            <span class="pill" data-tone={health.lastRun.status === 'ok' ? 'ok' : health.lastRun.status === 'skipped' ? 'warn' : 'bad'}>
+              {health.lastRun.interrupted ? 'interrupted' : health.lastRun.status}
             </span>
             {health.lastRun.duration != null && ` · ${health.lastRun.duration}s`}
             {health.lastRun.mode === 'info' && ' · dry run'}
@@ -124,10 +124,10 @@ const stats = [
             {health.lastRun.commits} commits · {health.lastRun.prs} PR records ·{' '}
             {health.lastRun.githubPrs} GitHub PRs
           </dd>
-          {health.lastRun.errors.length > 0 && (
+          {(health.lastRun.errors.length > 0 || health.lastRun.note) && (
             <>
-              <dt>Error</dt>
-              <dd>{health.lastRun.errors[0]}</dd>
+              <dt>{health.lastRun.errors.length > 0 ? 'Error' : 'Note'}</dt>
+              <dd>{health.lastRun.errors[0] || health.lastRun.note}</dd>
             </>
           )}
         </dl>

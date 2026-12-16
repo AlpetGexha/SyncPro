@@ -28,6 +28,10 @@ function fakeGithub({ failMergeOnce = null, mainMissing = false } = {}) {
           state.branches.set(ref, sha);
           return { data: {} };
         },
+        deleteRef: async ({ ref }) => {
+          state.branches.delete(`refs/${ref}`);
+          return { data: {} };
+        },
       },
       repos: { createOrUpdateFileContents: async () => ({ data: {} }) },
       pulls: {
@@ -68,7 +72,7 @@ const fast = { pauseMs: 0 };
 
 test('every pull request in a batch is created and merged', async () => {
   const { octokit, state } = fakeGithub();
-  const created = await syncPRsToGithub(octokit, config, [merged(1), merged(2), merged(3)], fast);
+  const { created } = await syncPRsToGithub(octokit, config, [merged(1), merged(2), merged(3)], fast);
   expect(created).toBe(3);
   expect(state.merges).toBe(3);
 });
@@ -98,7 +102,7 @@ test('a pull request that cannot merge does not poison the ones after it', async
     return original(args);
   };
 
-  const created = await syncPRsToGithub(octokit, config, [merged(1), merged(2), merged(3)], fast);
+  const { created } = await syncPRsToGithub(octokit, config, [merged(1), merged(2), merged(3)], fast);
 
   expect(seenFirst).toBeGreaterThan(1); // 405 was retried, not given up on
   expect(created).toBe(2); // the two healthy ones still went through
@@ -107,7 +111,7 @@ test('a pull request that cannot merge does not poison the ones after it', async
 
 test('a transient 405 on merge is retried rather than failing the pull request', async () => {
   const { octokit, state } = fakeGithub({ failMergeOnce: 1 });
-  const created = await syncPRsToGithub(octokit, config, [merged(1)], fast);
+  const { created } = await syncPRsToGithub(octokit, config, [merged(1)], fast);
   expect(created).toBe(1);
   expect(state.merges).toBe(1);
 });
@@ -120,7 +124,45 @@ test('a main that cannot be read fails the run instead of every pull request qui
 
 test('a run creates at most maxPerRun pull requests and leaves the rest for the next', async () => {
   const { octokit, state } = fakeGithub();
-  const created = await syncPRsToGithub(octokit, config, [merged(1), merged(2), merged(3)], { ...fast, maxPerRun: 2 });
+  const { created } = await syncPRsToGithub(octokit, config, [merged(1), merged(2), merged(3)], { ...fast, maxPerRun: 2 });
   expect(created).toBe(2);
   expect(state.branches.size).toBe(2);
+});
+
+/**
+ * A branch whose pull request was never opened used to stay on GitHub, and
+ * every later run skips a PR that already has a branch — so that PR was never
+ * opened at all, and the console's merge button had nothing to merge.
+ */
+test('a pull request that fails before it is opened leaves no branch behind', async () => {
+  const { octokit, state } = fakeGithub();
+  octokit.rest.pulls.create = async () => { throw httpError(422, 'Validation Failed'); };
+
+  const result = await syncPRsToGithub(octokit, config, [merged(1)], fast);
+
+  expect(result.created).toBe(0);
+  expect(state.branches.has('refs/heads/sync/pr-1')).toBe(false);
+});
+
+test('a pull request that opened but would not merge keeps its branch for the merge button', async () => {
+  const { octokit, state } = fakeGithub();
+  octokit.rest.pulls.merge = async () => { throw httpError(405, 'Base branch was modified.'); };
+
+  await syncPRsToGithub(octokit, config, [merged(1)], fast);
+
+  // Deleting it would close the open pull request; it only needs merging.
+  expect(state.branches.has('refs/heads/sync/pr-1')).toBe(true);
+});
+
+test('the PRs that failed are reported by number', async () => {
+  const { octokit } = fakeGithub();
+  const create = octokit.rest.pulls.create;
+  octokit.rest.pulls.create = async (args) => {
+    if (args.head === 'sync/pr-2') throw httpError(422, 'Validation Failed');
+    return create(args);
+  };
+
+  const result = await syncPRsToGithub(octokit, config, [merged(1), merged(2), merged(3)], fast);
+
+  expect(result).toEqual({ created: 2, failed: [2] });
 });

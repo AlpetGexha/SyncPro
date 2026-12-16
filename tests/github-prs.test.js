@@ -30,6 +30,10 @@ function fakeGithub({ failMergeOnce = null, mainMissing = false } = {}) {
         },
         deleteRef: async ({ ref }) => {
           state.branches.delete(`refs/${ref}`);
+          // As on GitHub: deleting a pull request's head branch closes it.
+          for (const pr of state.prs.values()) {
+            if (`heads/${pr.head}` === ref) pr.closed = true;
+          }
           return { data: {} };
         },
       },
@@ -55,7 +59,11 @@ function fakeGithub({ failMergeOnce = null, mainMissing = false } = {}) {
           return { data: { sha: state.mainSha } };
         },
         update: async () => ({ data: {} }),
-        list: async () => ({ data: [] }),
+        list: async ({ head, state: prState }) => ({
+          data: [...state.prs]
+            .filter(([, pr]) => `o:${pr.head}` === head && prState === 'open' && !pr.closed)
+            .map(([number]) => ({ number })),
+        }),
       },
     },
   };
@@ -165,4 +173,43 @@ test('the PRs that failed are reported by number', async () => {
   const result = await syncPRsToGithub(octokit, config, [merged(1), merged(2), merged(3)], fast);
 
   expect(result).toEqual({ created: 2, failed: [2] });
+});
+
+/**
+ * pulls.create can open the pull request on GitHub and still answer 502. The
+ * retry then gets 422 "A pull request already exists". Treating that as a
+ * failure deleted the branch, which closed the real pull request, and the next
+ * run opened a duplicate.
+ */
+test('a pull request opened behind a lost response is settled, not closed', async () => {
+  const { octokit, state } = fakeGithub();
+  const create = octokit.rest.pulls.create;
+  let attempts = 0;
+  octokit.rest.pulls.create = async (args) => {
+    attempts += 1;
+    if (attempts === 1) {
+      await create(args);
+      throw httpError(502, 'Bad Gateway');
+    }
+    throw httpError(422, 'Validation Failed: A pull request already exists for o:sync/pr-1.');
+  };
+
+  const result = await syncPRsToGithub(octokit, config, [merged(1)], fast);
+
+  expect(result).toEqual({ created: 1, failed: [] });
+  expect(state.branches.has('refs/heads/sync/pr-1')).toBe(true);
+  expect(state.prs.get(100).closed).toBeUndefined();
+  expect(state.merges).toBe(1);
+  expect(state.prs.size).toBe(1);
+});
+
+test('a branch is kept when GitHub cannot say whether its pull request exists', async () => {
+  const { octokit, state } = fakeGithub();
+  octokit.rest.pulls.create = async () => { throw httpError(422, 'Validation Failed'); };
+  octokit.rest.pulls.list = async () => { throw httpError(500, 'Server Error'); };
+
+  const result = await syncPRsToGithub(octokit, config, [merged(1)], fast);
+
+  expect(result.failed).toEqual([1]);
+  expect(state.branches.has('refs/heads/sync/pr-1')).toBe(true);
 });

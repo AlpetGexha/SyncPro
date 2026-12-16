@@ -40,17 +40,41 @@ async function createGithubPR(octokit, owner, repo, pr, mainSha) {
   try {
     ghPR = await openPullRequest(octokit, owner, repo, pr, branchName);
   } catch (err) {
-    // A branch with no pull request is skipped by every later run, so that PR
-    // would never be opened. Remove it, and the next run starts it cleanly.
-    await withRetry(() => octokit.rest.git.deleteRef({ owner, repo, ref: `heads/${branchName}` })).catch(deleteErr => {
-      console.error(`  ! Could not remove ${branchName}; delete it on GitHub or PR #${pr.number} is never opened: ${deleteErr.message}`);
-    });
-    throw err;
+    // pulls.create can open the pull request and still answer 5xx; its retry
+    // then fails with 422 "already exists". Deleting the branch would close
+    // that open pull request, so look before removing anything.
+    let existing;
+    try {
+      existing = await findOpenPullRequest(octokit, owner, repo, branchName);
+    } catch (lookupErr) {
+      console.error(`  ! Kept ${branchName}: could not check it for an open pull request (${lookupErr.message}). Delete it on GitHub if it has none, or PR #${pr.number} is never opened.`);
+      throw err;
+    }
+    if (!existing) {
+      // A branch with no pull request is skipped by every later run, so that PR
+      // would never be opened. Remove it, and the next run starts it cleanly.
+      await withRetry(() => octokit.rest.git.deleteRef({ owner, repo, ref: `heads/${branchName}` })).catch(deleteErr => {
+        console.error(`  ! Could not remove ${branchName}; delete it on GitHub or PR #${pr.number} is never opened: ${deleteErr.message}`);
+      });
+      throw err;
+    }
+    ghPR = existing;
   }
 
   // From here on the pull request exists: a failure leaves it open, with its
   // branch, for the console's "Merge stuck PRs" to finish.
   await settlePullRequest(octokit, owner, repo, pr, ghPR.number);
+}
+
+/** The open pull request whose head is this branch, or null. */
+async function findOpenPullRequest(octokit, owner, repo, branchName) {
+  const { data } = await withRetry(() => octokit.rest.pulls.list({
+    owner,
+    repo,
+    head: `${owner}:${branchName}`,
+    state: 'open',
+  }));
+  return data[0] ?? null;
 }
 
 /** Commit the thread file to the branch and open the pull request. */

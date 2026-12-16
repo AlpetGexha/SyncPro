@@ -47,6 +47,10 @@ function parseFile(file, name) {
   const lines = fs.readFileSync(file, 'utf8').split('\n');
   const runs = [];
   let current = null;
+  // A run the lock refuses writes its banner and refusal into the middle of
+  // the transcript of the run it was refused by. The open run waits here, and
+  // takes its own remaining lines back once the refused run has ended.
+  const suspended = [];
 
   const close = () => {
     if (!current) return;
@@ -68,7 +72,7 @@ function parseFile(file, name) {
 
     const start = line.match(START);
     if (start) {
-      close();
+      if (current) suspended.push(current);
       current = {
         log: name,
         startedAt: start[1],
@@ -118,10 +122,24 @@ function parseFile(file, name) {
       current.status = end[2].startsWith('completed') ? (current.refused ? 'skipped' : 'ok') : 'failed';
       current.exit = end[3] ? Number(end[3]) : 0;
       current.duration = (new Date(end[1]) - new Date(current.startedAt)) / 1000;
+      const refused = current.refused;
       close();
+      if (refused) {
+        current = suspended.pop() ?? null;
+      } else {
+        // A run that was not refused held the lock, so no earlier run was live.
+        while (suspended.length) {
+          current = suspended.shift();
+          close();
+        }
+      }
     }
   }
   close();
+  while (suspended.length) {
+    current = suspended.shift();
+    close();
+  }
   return runs;
 }
 
@@ -154,7 +172,7 @@ export function loadRuns(dir = LOGS_DIR) {
   }
 
   // Outside the cache: only time passes here, and the key does not see time.
-  const newest = cache.value[0];
+  const newest = cache.value.find((run) => !run.refused);
   if (newest?.status === 'unfinished' && !newest.errors.length) {
     const silent = Date.now() - fs.statSync(path.join(dir, newest.log)).mtimeMs;
     if (silent > SILENT_MS) markInterrupted(newest, 'no end line, and its log has been silent for over 10 minutes.');
@@ -170,12 +188,15 @@ function parseAll(dir) {
     .flatMap((name) => parseFile(path.join(dir, name), name))
     .sort((a, b) => new Date(b.startedAt) - new Date(a.startedAt));
 
-  // Any run but the newest has a later one after it, possibly in the next
-  // day's log, so it is certainly not still going.
-  for (const run of runs.slice(1)) {
-    if (run.status === 'unfinished' && !run.errors.length) {
+  // A run with a later one after it, possibly in the next day's log, is
+  // certainly not still going. A run the lock refused does not count: being
+  // refused is evidence that an earlier run still held the lock.
+  let laterRunStarted = false;
+  for (const run of runs) {
+    if (laterRunStarted && run.status === 'unfinished' && !run.errors.length) {
       markInterrupted(run, 'it never finished, and a later run has started since.');
     }
+    if (!run.refused) laterRunStarted = true;
   }
   return runs;
 }

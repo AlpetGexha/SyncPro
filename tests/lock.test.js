@@ -6,8 +6,11 @@ const { execFileSync, spawn } = require('child_process');
 // Never the real .sync.lock: a cron run may be holding it while the suite runs.
 const DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'syncpro-lock-'));
 const LOCK_FILE = path.join(DIR, '.sync.lock');
-const FAKE_SYNC = path.join(DIR, 'index.js');
-fs.writeFileSync(FAKE_SYNC, 'setInterval(() => {}, 1000);');
+const TOOL_DIR = path.join(__dirname, '..');
+// Preloaded before the real index.js and blocks forever, so the process has a
+// real sync's command line but never syncs anything.
+const BLOCKER = path.join(DIR, 'block.js');
+fs.writeFileSync(BLOCKER, 'Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);');
 process.env.SYNCPRO_LOCK_FILE = LOCK_FILE;
 
 const { acquireLock, releaseLock, isRunning, removeStaleLock } = require('../src/lock');
@@ -15,8 +18,9 @@ const { acquireLock, releaseLock, isRunning, removeStaleLock } = require('../src
 const childEnv = { ...process.env, SYNCPRO_LOCK_FILE: LOCK_FILE };
 const readLock = () => fs.readFileSync(LOCK_FILE, 'utf8').trim();
 
-/** A live process that looks like a sync run: `node …/index.js`, run from this tool. */
-const startFakeSync = () => spawn(process.execPath, [FAKE_SYNC], { cwd: path.join(__dirname, '..'), stdio: 'ignore' });
+/** A live process that looks like a sync run: `node index.js`, run from this tool, as sync.sh does. */
+const startFakeSync = (cwd = TOOL_DIR, script = 'index.js') =>
+  spawn(process.execPath, ['-r', BLOCKER, script], { cwd, stdio: 'ignore' });
 
 afterEach(() => {
   try { fs.unlinkSync(LOCK_FILE); } catch {}
@@ -89,6 +93,28 @@ test('a lock held by some other app\'s `node index.js` is reclaimed', () => {
   } finally {
     stranger.kill();
     fs.rmSync(elsewhere, { recursive: true, force: true });
+  }
+});
+
+/**
+ * The lock file does not depend on where a run was started from. Requiring the
+ * tool's own working directory took the lock from a live sync started
+ * elsewhere, and two runs then force-pushed main at the same time.
+ */
+test('a lock held by a sync started from another directory is refused', () => {
+  const elsewhere = fs.mkdtempSync(path.join(os.tmpdir(), 'syncpro-elsewhere-'));
+  const holder = startFakeSync(elsewhere, path.join(TOOL_DIR, 'index.js'));
+  try {
+    execFileSync('sleep', ['0.2']);
+    fs.writeFileSync(LOCK_FILE, String(holder.pid));
+    expect(() => acquireLock()).toThrow(/already running/);
+
+    // Its working directory can even be gone; the script it runs is not.
+    fs.rmSync(elsewhere, { recursive: true, force: true });
+    expect(() => acquireLock()).toThrow(/already running/);
+    expect(readLock()).toBe(String(holder.pid));
+  } finally {
+    holder.kill();
   }
 });
 

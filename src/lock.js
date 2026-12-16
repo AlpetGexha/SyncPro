@@ -16,21 +16,38 @@ function isRunning(pid) {
   }
 }
 
-const TOOL_DIR = path.join(__dirname, '..');
+const ENTRY = path.join(__dirname, '..', 'index.js');
+
+/** The real path, or the path as given when it does not resolve. */
+function realpathOr(file) {
+  try {
+    return fs.realpathSync(file);
+  } catch {
+    return file;
+  }
+}
 
 /**
  * Is that PID a sync run, not merely a live process? After a reboot the PID in
  * a stale lock can belong to any daemon, and honouring it would wedge every run
  * exactly as before. `node index.js` alone is not enough — countless apps start
- * that way — so its working directory must be this tool too, the same rule the
- * console applies. Where /proc cannot say, any live process counts.
+ * that way — so the script it runs must be this tool's index.js. The working
+ * directory only resolves a relative script path: the lock file is the same
+ * wherever a run was started from, so a run started from another directory
+ * (or one since deleted) still holds it. Where /proc cannot say, any live
+ * process counts.
  */
 function isSyncProcess(pid) {
   if (pid === process.pid || !isRunning(pid)) return false;
   try {
-    const argv = fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0');
-    if (!argv.some(arg => path.basename(arg) === 'index.js')) return false;
-    return fs.realpathSync(`/proc/${pid}/cwd`) === fs.realpathSync(TOOL_DIR);
+    const argv = fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0').filter(Boolean);
+    const entry = realpathOr(ENTRY);
+    let cwd = null;
+    return argv.slice(1).some(arg => {
+      if (path.basename(arg) !== 'index.js') return false;
+      if (!path.isAbsolute(arg)) cwd ??= fs.readlinkSync(`/proc/${pid}/cwd`);
+      return realpathOr(path.resolve(cwd ?? '/', arg)) === entry;
+    });
   } catch {
     return isRunning(pid);
   }
